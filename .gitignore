@@ -65,3 +65,7 @@ tools/sfi/java/.gradle/
 server/data/
 dbip-*.csv
 dbip-*.csv.gz
+
+# private competitor research (the public comparison is site/content/compare.md)
+competitors.md
+competitors/
