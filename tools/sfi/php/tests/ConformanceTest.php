@@ -18,15 +18,22 @@ use PHPUnit\Framework\TestCase;
 /** docs/sfi/vectors.json, byte for byte, for every cipher suite. */
 final class ConformanceTest extends TestCase
 {
-    public function testBothSuitesPublishedWithMatchingIds(): void
+    public function testEverySuitePublishedWithMatchingIds(): void
     {
         $ids = [];
         foreach (Vectors::suites() as $name => $s) {
             $ids[$name] = $s['id'];
         }
-        self::assertSame(['aes-256-ctr' => 1, 'chacha20' => 2], $ids);
+        self::assertSame(
+            ['aes-256-ctr' => 1, 'chacha20' => 2, 'aes-256-ctr-sha384' => 3, 'aes-256-ctr-sha512' => 4],
+            $ids,
+        );
+        self::assertCount(count($ids), CipherSuite::cases());
         foreach ($ids as $name => $id) {
-            self::assertSame(CipherSuite::from($id), CipherSuite::fromName($name));
+            $suite = CipherSuite::from($id);
+            self::assertSame($suite, CipherSuite::fromName($name));
+            self::assertSame(Vectors::suites()[$name]['hash'], $suite->hash());
+            self::assertSame(Vectors::suites()[$name]['tagBytes'], $suite->tagBytes());
         }
         self::assertSame(SurfaceCipher::KDF_LABEL, Vectors::all()['kdfLabel']);
     }
@@ -36,7 +43,14 @@ final class ConformanceTest extends TestCase
     {
         $c = new SurfaceCipher(Vectors::key(), CipherSuite::fromName($suite));
         self::assertSame(Vectors::suites()[$suite]['encKey'], bin2hex($c->encKey()));
-        self::assertSame(Vectors::all()['macKey'], bin2hex($c->macKey()));
+        self::assertSame(Vectors::suites()[$suite]['macKey'], bin2hex($c->macKey()));
+        self::assertSame(Vectors::suites()[$suite]['tagBytes'], strlen($c->macKey()));
+    }
+
+    public function testSha256SuitesShareTheTopLevelMacKey(): void
+    {
+        self::assertSame(Vectors::all()['macKey'], Vectors::suites()['chacha20']['macKey']);
+        self::assertSame(Vectors::all()['macKey'], Vectors::suites()['aes-256-ctr']['macKey']);
     }
 
     #[DataProviderExternal(Vectors::class, 'suiteNames')]
@@ -187,7 +201,7 @@ final class ConformanceTest extends TestCase
     /** @return iterable<string, array{int}> */
     public static function unknownSuiteIds(): iterable
     {
-        foreach ([0, 3, 255] as $id) {
+        foreach ([0, 5, 255] as $id) {
             yield 'suite ' . $id => [$id];
         }
     }
@@ -202,12 +216,41 @@ final class ConformanceTest extends TestCase
         SealedIndexReader::open($bad, Vectors::key());
     }
 
-    public function testRelabelledSuiteFailsTheTag(): void
+    /** @return iterable<string, array{string, CipherSuite}> */
+    public static function relabellings(): iterable
     {
-        $bad = Vectors::file('chacha20');
-        $bad[4] = chr(CipherSuite::Aes256Ctr->value);
-        $this->expectExceptionMessage(SfiException::DAMAGED);
+        foreach (array_keys(Vectors::suites()) as $name) {
+            foreach (CipherSuite::cases() as $other) {
+                if ($other->suiteName() !== $name) {
+                    yield "$name as {$other->suiteName()}" => [$name, $other];
+                }
+            }
+        }
+    }
+
+    /** Same tag length: the tag fails. Another tag length: the length check fails. */
+    #[DataProvider('relabellings')]
+    public function testRelabelledSuiteRefused(string $name, CipherSuite $other): void
+    {
+        $bad = Vectors::file($name);
+        $bad[4] = chr($other->value);
+        $this->expectExceptionMessage(
+            $other->tagBytes() === CipherSuite::fromName($name)->tagBytes()
+                ? SfiException::DAMAGED
+                : 'not a sealed index: length does not match the header',
+        );
         SealedIndexReader::open($bad, Vectors::key());
+    }
+
+    public function testTagOfAnotherHashIsRefused(): void
+    {
+        // An HMAC-SHA512 tag cut to 48 bytes must not pass as HMAC-SHA384.
+        $file = Vectors::file('aes-256-ctr-sha384');
+        $body = substr($file, 0, -48);
+        $key = (string) hex2bin(Vectors::suites()['aes-256-ctr-sha384']['macKey']);
+        $forged = $body . substr(hash_hmac('sha512', $body, $key, true), 0, 48);
+        $this->expectExceptionMessage(SfiException::DAMAGED);
+        SealedIndexReader::open($forged, Vectors::key());
     }
 
     /** @return iterable<string, array{int}> */

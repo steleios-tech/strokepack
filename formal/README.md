@@ -14,6 +14,7 @@ only Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
 | `Formal/Merkle.lean`   | Merkle manifests, mirroring `merkle.rs`: every honest proof verifies; with collision-free hashing a proof that rebuilds the signed root has the publisher's entry, index and path (no other proof works). |
 | `Formal/Trust.lean`    | Trust roots, mirroring `trust.rs`: a thief with fewer than the threshold of root keys can't move a device through any chain; versions never go down; repeats can't inflate a threshold; manifests are accepted only from a role covering the name; root and revoked keys never sign. |
 | `Formal/Schemes.lean`  | Signature schemes, mirroring `signing.rs`, `pack.rs` and `manifest.rs`: pack and manifest flags are canonical, one scheme each (Ed25519, hybrid ML-DSA-65, hybrid ML-DSA-87); every scheme has its own signature length; a hybrid key accepts only its own ML-DSA level with both halves valid (no downgrade); roots with any ML-DSA-87 key use format 2. |
+| `Formal/Hashes.lean`   | Hash suites, mirroring `hash.rs` and `trust.rs`: version bytes and root formats name exactly one suite each; a raised minimum never accepts more; a manifest's packs share its suite; root rotations never lower the suite; everything accepted under a root meets its suite. |
 | `Formal/Blocks.lean`   | Hilbert-ordered block skipping is exact: the block bound is sound, a skipped block's words would all be rejected by the linear scan, and removing them leaves the same k best. |
 
 Statements and assumptions are listed in `docs/thesis.md`, Chapter 5.

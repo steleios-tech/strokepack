@@ -2,7 +2,9 @@
 //! and the reverse, to read or run it.
 //!
 //!   strokepack pack   <in> <out.spk> [--encrypt] [--no-compress] [--force] [--base <full.spk>]
+//!                     [--hash sha256|sha384|sha512]
 //!   strokepack unpack <in.spk> <out|-> [--force] [--base <full.spk>]   (- = stdout)
+//!                     [--min-hash sha256|sha384|sha512]
 //!   strokepack bench  <file> [--encrypt] [--packed]
 //!   strokepack convert <in.spk> <out.spk> [--packed] [--force]
 //!                                       (text <-> packed strokes; no key needed)
@@ -24,7 +26,13 @@
 //! reliable clock: the device's time is the latest of its clock, the start
 //! time and the stored floor.
 //!
-//! A manifest (see `manifest`) lists the SHA-256 and release of each pack in
+//! --hash picks the pack's hash suite (see `hash`): SHA-256 (the default),
+//! SHA-384 or SHA-512, used for its passphrase key (PBKDF2-HMAC) and delta
+//! checks, and by any manifest that lists it. --min-hash makes unpack
+//! refuse packs, manifests and proofs of a weaker suite; a trust root's own
+//! suite (`hash` line in its spec) is a minimum too.
+//!
+//! A manifest (see `manifest`) lists the hash and release of each pack in
 //! a batch and is signed once; packs it covers need no signature of their
 //! own. unpack --manifest needs a verify key, checks the manifest (signature,
 //! expiry, version) and then accepts the pack only if it is listed, byte for
@@ -51,6 +59,7 @@ mod compress;
 mod delta;
 mod device;
 mod error;
+mod hash;
 mod log;
 mod manifest;
 mod merkle;
@@ -64,9 +73,10 @@ mod signing;
 mod strokes;
 mod trust;
 
-use cipher::{AesGcm, Key, MAX_KEY_FILE_BYTES, Pbkdf2Sha256, Secret};
+use cipher::{AesGcm, Key, MAX_KEY_FILE_BYTES, Pbkdf2, Secret};
 use compress::Gzip;
 use error::PackError;
+use hash::HashSuite;
 use manifest::Clock;
 use pack::{
     MAX_FILE_BYTES, MAX_PACK_BYTES, MAX_STROKE_FILE_BYTES, Needs, Options, Packer, Timings,
@@ -121,6 +131,10 @@ struct Args {
     /// unpack --manifest: the device's trusted root (keys and roles) instead
     /// of a single verify key.
     trust: Option<String>,
+    /// pack: the hash suite of the new pack (and of manifests listing it).
+    hash: Option<HashSuite>,
+    /// unpack: refuse packs, manifests and proofs of a weaker suite.
+    min_hash: Option<HashSuite>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -152,6 +166,8 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         start_time: None,
         merkle: false,
         trust: None,
+        hash: None,
+        min_hash: None,
     };
     // No empty argument: an empty path or value is a mistake (an unset
     // variable in a script), never a request for the current directory.
@@ -201,6 +217,20 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                 }
                 _ => return Err("--start-time needs one value, given once".into()),
             },
+            "--hash" | "--min-hash" => {
+                let slot = if a == "--hash" {
+                    &mut args.hash
+                } else {
+                    &mut args.min_hash
+                };
+                let suite = match argv.next() {
+                    Some(v) => HashSuite::parse(&v).map_err(|e| format!("{a}: {e}"))?,
+                    None => return Err(format!("{a} needs sha256, sha384 or sha512")),
+                };
+                if slot.replace(suite).is_some() {
+                    return Err(format!("{a} given twice"));
+                }
+            }
             "--state" => match argv.next() {
                 Some(p) if !p.starts_with('-') && args.state.is_none() => args.state = Some(p),
                 _ => return Err("--state needs one path to the device state file".into()),
@@ -354,6 +384,16 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if args.classic && args.ml_dsa_87 {
         return Err("choose one of --classic and --ml-dsa-87".into());
+    }
+    if args.hash.is_some() && args.command != "pack" {
+        return Err(
+            "--hash works with pack only (a manifest uses its packs' hash; a trust root \
+             takes a `hash` line in its spec)"
+                .into(),
+        );
+    }
+    if args.min_hash.is_some() && args.command != "unpack" {
+        return Err("--min-hash works with unpack only".into());
     }
     if args.command == "keygen" && (args.force || args.key_file.is_some() || args.encrypt) {
         return Err("keygen takes only the new key file's path (it never overwrites)".into());
@@ -712,12 +752,14 @@ fn run(args: &Args) -> Result<(), PackError> {
             &ByteStrokes
         },
         compressor: &gz,
-        deriver: &Pbkdf2Sha256,
+        deriver: &Pbkdf2,
         sealer: &AesGcm,
         iterations: pack::default_iterations(),
         min_iterations: pack::default_iterations(),
         signer: signer.as_ref(),
         verifier: verifier.as_ref(),
+        suite: args.hash.unwrap_or_default(),
+        min_suite: args.min_hash.unwrap_or_default(),
     };
     let opts = Options {
         compress: args.compress,
@@ -822,8 +864,9 @@ fn run(args: &Args) -> Result<(), PackError> {
             let (strokes, t) = packer.pack_with_base(&data, base.as_deref(), opts, secret)?;
             write_atomic(&args.paths[1], &strokes, args.force)?;
             log::info(&format!(
-                "\"msg\":\"packed\",\"form\":\"{}\",\"in_bytes\":{},\"out_bytes\":{},\"compressed\":{},\"encrypted\":{},\"key_file\":{},\"delta\":{},\"signed\":{},\"signature_scheme\":\"{}\",{}",
+                "\"msg\":\"packed\",\"form\":\"{}\",\"hash\":\"{}\",\"in_bytes\":{},\"out_bytes\":{},\"compressed\":{},\"encrypted\":{},\"key_file\":{},\"delta\":{},\"signed\":{},\"signature_scheme\":\"{}\",{}",
                 form_name(args.packed),
+                packer.suite.name(),
                 data.len(),
                 strokes.len(),
                 opts.compress,
@@ -850,7 +893,8 @@ fn run(args: &Args) -> Result<(), PackError> {
             check_release(&bytes, release, args.min_release)?;
             write_atomic(&args.paths[1], &data, args.force)?;
             log::info(&format!(
-                "\"msg\":\"unpacked\",\"out_bytes\":{},\"release\":{},\"signature\":\"{}\",\"signature_scheme\":\"{}\",\"verify_key_scheme\":\"{}\",{}",
+                "\"msg\":\"unpacked\",\"hash\":\"{}\",\"out_bytes\":{},\"release\":{},\"signature\":\"{}\",\"signature_scheme\":\"{}\",\"verify_key_scheme\":\"{}\",{}",
+                Packer::suite_of(&bytes).map_or("none", HashSuite::name),
                 data.len(),
                 release,
                 match (Packer::is_signed(&bytes), verifier.is_some()) {
@@ -916,15 +960,16 @@ fn write_manifest(args: &Args, signer: &SignKey) -> Result<(), PackError> {
     };
     write_atomic(&args.paths[0], &out, args.force)?;
     log::info(&format!(
-        "\"msg\":\"manifest written\",\"form\":\"{}\",\"entries\":{},\"manifest_version\":{},\"expires\":{},\"manifest_bytes\":{},\"out_bytes\":{},\"signature_scheme\":\"{}\",\"manifest_sha256\":\"{}\"",
+        "\"msg\":\"manifest written\",\"form\":\"{}\",\"hash\":\"{}\",\"entries\":{},\"manifest_version\":{},\"expires\":{},\"manifest_bytes\":{},\"out_bytes\":{},\"signature_scheme\":\"{}\",\"manifest_hash\":\"{}\"",
         form_name(args.packed),
+        m.suite().name(),
         m.entries.len(),
         m.version,
         m.expires,
         bytes.len(),
         out.len(),
         signer.scheme().name(),
-        manifest::hex(&manifest::pack_hash(&bytes))
+        manifest::hex(m.suite().digest(&bytes).as_bytes())
     ));
     Ok(())
 }
@@ -952,15 +997,16 @@ fn write_merkle(args: &Args, signer: &SignKey, m: &manifest::Manifest) -> Result
         write_atomic(&target.to_string_lossy(), &out, args.force)?;
     }
     log::info(&format!(
-        "\"msg\":\"manifest written\",\"manifest_form\":\"merkle\",\"form\":\"{}\",\"entries\":{},\"manifest_version\":{},\"expires\":{},\"proof_out_bytes_min\":{},\"proof_out_bytes_max\":{},\"signature_scheme\":\"{}\",\"merkle_root\":\"{}\"",
+        "\"msg\":\"manifest written\",\"manifest_form\":\"merkle\",\"form\":\"{}\",\"hash\":\"{}\",\"entries\":{},\"manifest_version\":{},\"expires\":{},\"proof_out_bytes_min\":{},\"proof_out_bytes_max\":{},\"signature_scheme\":\"{}\",\"merkle_root\":\"{}\"",
         form_name(args.packed),
+        m.suite().name(),
         m.entries.len(),
         m.version,
         m.expires,
         smallest,
         largest,
         signer.scheme().name(),
-        manifest::hex(&root)
+        manifest::hex(root.as_bytes())
     ));
     Ok(())
 }
@@ -985,8 +1031,15 @@ fn unpack_with_manifest(
         floor: device::floor_of(state, args.start_time),
     };
     let manifest_bytes = decode_stroke_file_max(manifest_path, manifest::MAX_MANIFEST_BYTES)?;
+    // The weakest hash suite accepted: --min-hash, raised to the trusted
+    // root's own suite (a SHA-384 root never accepts SHA-256 manifests).
+    let min_suite = match anchor {
+        Anchor::Root(root) => packer.min_suite.max(root.root.hash),
+        Anchor::Key(_) => packer.min_suite,
+    };
     let policy = manifest::Policy {
         min_version: state.manifest_version.max(args.min_manifest_version),
+        min_suite,
     };
     // The keys that may sign for this name: the one verify key, or the keys
     // of the trusted root's roles that cover it (the root must be current).
@@ -1041,6 +1094,7 @@ fn unpack_with_manifest(
     let pack_signed = Packer::is_signed(&bytes);
     let covered = Packer {
         verifier: if pack_signed { Some(verifier) } else { None },
+        min_suite,
         ..*packer
     };
     let secret = secrets.for_pack(&bytes)?;
@@ -1053,7 +1107,8 @@ fn unpack_with_manifest(
     new_state.save(state_path)?;
     write_atomic(&args.paths[1], &data, args.force)?;
     log::info(&format!(
-        "\"msg\":\"unpacked\",\"out_bytes\":{},\"release\":{},\"signature\":\"verified\",\"signature_scheme\":\"{}\",\"verify_key_scheme\":\"{}\",\"authenticated_by\":\"manifest\",\"manifest_form\":\"{}\",\"name\":{},\"manifest_version\":{},\"manifest_expires\":{},\"state_manifest_version\":{},\"time_floor\":{},\"pack_signed\":{},{}{}",
+        "\"msg\":\"unpacked\",\"hash\":\"{}\",\"out_bytes\":{},\"release\":{},\"signature\":\"verified\",\"signature_scheme\":\"{}\",\"verify_key_scheme\":\"{}\",\"authenticated_by\":\"manifest\",\"manifest_form\":\"{}\",\"name\":{},\"manifest_version\":{},\"manifest_expires\":{},\"state_manifest_version\":{},\"time_floor\":{},\"pack_signed\":{},{}{}",
+        verified.manifest.suite().name(),
         data.len(),
         release,
         verified.scheme.name(),
@@ -1100,7 +1155,7 @@ fn encode_strokes(bytes: &[u8], packed: bool) -> Vec<u8> {
 }
 
 fn hex_id(id: &trust::KeyId) -> String {
-    manifest::hex(id)
+    manifest::hex(id.as_bytes())
 }
 
 /// root <out> <spec>: builds an unsigned trust root from a spec file. Root
@@ -1128,7 +1183,8 @@ fn write_root(args: &Args) -> Result<(), PackError> {
         .map(|id| format!("\"{}\"", hex_id(id)))
         .collect();
     log::info(&format!(
-        "\"msg\":\"trust root written\",\"root_version\":{},\"expires\":{},\"threshold\":{},\"root_keys\":{},\"roles\":{},\"key_ids\":[{}],\"signatures\":0",
+        "\"msg\":\"trust root written\",\"hash\":\"{}\",\"root_version\":{},\"expires\":{},\"threshold\":{},\"root_keys\":{},\"roles\":{},\"key_ids\":[{}],\"signatures\":0",
+        r.hash.name(),
         r.version,
         r.expires,
         r.threshold,
@@ -1209,7 +1265,7 @@ fn main() -> ExitCode {
                 log::json_str(&e)
             ));
             eprintln!(
-                "usage: strokepack pack <in> <out> [--encrypt] [--no-compress] [--force] [--base <full.spk>] [--packed]\n       strokepack unpack <in> <out|-> [--force] [--base <full.spk>]\n       strokepack bench <file> [--encrypt] [--packed]\n       strokepack convert <in> <out> [--packed] [--force]   (text <-> packed strokes)\n       packed strokes (5 per byte, ~5.8x smaller): pack --packed; unpack reads both\n       strokepack keygen <key-file>\n       versions: pack --release <n>, unpack --min-release <n>\n       secrets: --key-file <path> | STROKEPACK_KEY_FILE | STROKEPACK_PASSPHRASE\n       signatures: strokepack sign-keygen <private> <public> [--classic | --ml-dsa-87] (hybrid Ed25519 + ML-DSA-65; --ml-dsa-87 for ML-DSA-87; --classic for Ed25519 only); pack --sign-key <private> | STROKEPACK_SIGN_KEY; unpack --verify-key <public> | STROKEPACK_VERIFY_KEY\n       manifests: strokepack manifest <out> <name>=<pack>... --manifest-version <n> --expires-in <seconds> [--packed] (signing key as for pack); unpack <in> <out|-> --manifest <m> --name <name> --state <device-state> [--start-time <unix|YYYY-MM-DD>] [--min-manifest-version <n>] (needs a verify key)
+                "usage: strokepack pack <in> <out> [--encrypt] [--no-compress] [--force] [--base <full.spk>] [--packed] [--hash sha256|sha384|sha512]\n       strokepack unpack <in> <out|-> [--force] [--base <full.spk>] [--min-hash sha256|sha384|sha512]\n       strokepack bench <file> [--encrypt] [--packed]\n       strokepack convert <in> <out> [--packed] [--force]   (text <-> packed strokes)\n       packed strokes (5 per byte, ~5.8x smaller): pack --packed; unpack reads both\n       strokepack keygen <key-file>\n       versions: pack --release <n>, unpack --min-release <n>\n       secrets: --key-file <path> | STROKEPACK_KEY_FILE | STROKEPACK_PASSPHRASE\n       signatures: strokepack sign-keygen <private> <public> [--classic | --ml-dsa-87] (hybrid Ed25519 + ML-DSA-65; --ml-dsa-87 for ML-DSA-87; --classic for Ed25519 only); pack --sign-key <private> | STROKEPACK_SIGN_KEY; unpack --verify-key <public> | STROKEPACK_VERIFY_KEY\n       manifests: strokepack manifest <out> <name>=<pack>... --manifest-version <n> --expires-in <seconds> [--packed] (signing key as for pack); unpack <in> <out|-> --manifest <m> --name <name> --state <device-state> [--start-time <unix|YYYY-MM-DD>] [--min-manifest-version <n>] (needs a verify key)
        trust roots: strokepack root <out> <spec> [--packed] [--force]; root-sign <in> <out> (signing key as for pack); trust <trusted-root> <newer-root>... (device, oldest first); unpack ... --manifest <m> --trust <trusted-root> instead of a verify key"
             );
             return ExitCode::from(error::EXIT_USAGE);
@@ -1427,6 +1483,47 @@ mod tests {
             &["convert", "a", "b", "--ml-dsa-87"],
         ] {
             assert!(parse(cmd).is_err(), "{cmd:?}");
+        }
+    }
+
+    #[test]
+    fn hash_options() {
+        assert_eq!(parse(&["pack", "a", "b"]).unwrap().hash, None);
+        for (name, suite) in [
+            ("sha256", HashSuite::Sha256),
+            ("sha384", HashSuite::Sha384),
+            ("sha512", HashSuite::Sha512),
+        ] {
+            assert_eq!(
+                parse(&["pack", "a", "b", "--hash", name]).unwrap().hash,
+                Some(suite)
+            );
+            let p = parse(&["unpack", "a", "b", "--min-hash", name]).unwrap();
+            assert_eq!(p.min_hash, Some(suite));
+        }
+        for bad in [
+            &["pack", "a", "b", "--hash"][..],
+            &["pack", "a", "b", "--hash", "sha1"],
+            &["pack", "a", "b", "--hash", "SHA384"],
+            &["pack", "a", "b", "--hash", "sha3-384"],
+            &["pack", "a", "b", "--hash", "sha384", "--hash", "sha384"],
+            &["unpack", "a", "b", "--hash", "sha384"],
+            &["pack", "a", "b", "--min-hash", "sha384"],
+            &["unpack", "a", "b", "--min-hash", "md5"],
+            &[
+                "unpack",
+                "a",
+                "b",
+                "--min-hash",
+                "sha384",
+                "--min-hash",
+                "sha512",
+            ],
+            &["keygen", "k", "--hash", "sha384"],
+            &["convert", "a", "b", "--hash", "sha384"],
+            &["sign-keygen", "a", "b", "--hash", "sha384"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
         }
     }
 

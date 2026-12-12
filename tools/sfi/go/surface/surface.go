@@ -1,14 +1,16 @@
 // Package surface is the SFI surface cipher (spec §5): HKDF sub-keys, the
 // suite keystreams turned into trits by rejection sampling, the trit-wise
-// decryption and the HMAC-SHA256 tag.
+// decryption and the HMAC tag (SHA-256, SHA-384 or SHA-512 by suite).
 package surface
 
 import (
+	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/hmac"
-	"crypto/sha256"
+	_ "crypto/sha256" // registers crypto.SHA256
+	_ "crypto/sha512" // registers crypto.SHA384 and crypto.SHA512
 
 	"golang.org/x/crypto/chacha20"
 
@@ -23,8 +25,8 @@ const (
 	KeyBytes = 32
 	// NonceBytes is the nonce size of every suite.
 	NonceBytes = 12
-	// TagBytes is the HMAC-SHA256 tag size.
-	TagBytes = 32
+	// MaxTagBytes is the longest tag of any suite (HMAC-SHA512).
+	MaxTagBytes = 64
 	// maxBlocks: both suites stop at 2^32 blocks per nonce.
 	maxBlocks = uint64(1) << 32
 	chunk     = 4096
@@ -35,17 +37,30 @@ type SuiteID uint8
 
 // Known suites. Ids are never reused.
 const (
-	AES256CTR SuiteID = 1
-	ChaCha20  SuiteID = 2
+	AES256CTR       SuiteID = 1
+	ChaCha20        SuiteID = 2
+	AES256CTRSHA384 SuiteID = 3
+	AES256CTRSHA512 SuiteID = 4
 )
 
-// Suite names a cipher suite.
+// Suite names a cipher suite: its keystream, its hash (HKDF and HMAC), its
+// tag length (the full HMAC output) and the HKDF label of its MAC key.
 type Suite struct {
-	ID   SuiteID
-	Name string
+	ID       SuiteID
+	Name     string
+	Hash     crypto.Hash
+	TagBytes int
+	MacLabel string
 }
 
-var suites = []Suite{{AES256CTR, "aes-256-ctr"}, {ChaCha20, "chacha20"}}
+var suites = []Suite{
+	{AES256CTR, "aes-256-ctr", crypto.SHA256, 32, "mac"},
+	{ChaCha20, "chacha20", crypto.SHA256, 32, "mac"},
+	{AES256CTRSHA384, "aes-256-ctr-sha384", crypto.SHA384, 48, "mac/aes-256-ctr-sha384"},
+	{AES256CTRSHA512, "aes-256-ctr-sha512", crypto.SHA512, 64, "mac/aes-256-ctr-sha512"},
+}
+
+const suiteNames = "aes-256-ctr, chacha20, aes-256-ctr-sha384, aes-256-ctr-sha512"
 
 // Suites lists every supported suite in id order.
 func Suites() []Suite { return append([]Suite(nil), suites...) }
@@ -71,10 +86,10 @@ func SuiteByName(name string) (Suite, bool) {
 }
 
 func (s Suite) blockBytes() uint64 {
-	if s.ID == AES256CTR {
-		return aes.BlockSize
+	if s.ID == ChaCha20 {
+		return 64 // ChaCha20 block
 	}
-	return 64 // ChaCha20 block
+	return aes.BlockSize
 }
 
 // newStream returns the raw keystream generator of a suite.
@@ -86,7 +101,7 @@ func newStream(s Suite, encKey, nonce []byte) (cipher.Stream, error) {
 		return nil, sfierr.New(sfierr.ErrArgument, "nonce must be 12 bytes")
 	}
 	switch s.ID {
-	case AES256CTR:
+	case AES256CTR, AES256CTRSHA384, AES256CTRSHA512:
 		block, err := aes.NewCipher(encKey)
 		if err != nil {
 			return nil, sfierr.New(sfierr.ErrArgument, "bad AES key")
@@ -127,19 +142,20 @@ type Cipher struct {
 	macKey []byte
 }
 
-// New derives encKey and macKey (HKDF-SHA256, empty salt) for a suite.
+// New derives encKey (32 bytes) and macKey (TagBytes) for a suite: HKDF
+// with the suite's hash and an empty salt.
 func New(key []byte, s Suite) (*Cipher, error) {
 	if len(key) != KeyBytes {
 		return nil, sfierr.New(sfierr.ErrArgument, "key must be 32 bytes")
 	}
 	if known, ok := SuiteByID(uint8(s.ID)); !ok || known != s {
-		return nil, sfierr.New(sfierr.ErrArgument, "cipher must be one of: aes-256-ctr, chacha20")
+		return nil, sfierr.New(sfierr.ErrArgument, "cipher must be one of: "+suiteNames)
 	}
-	enc, err := hkdf.Key(sha256.New, key, nil, KDFLabel+"/enc/"+s.Name, KeyBytes)
+	enc, err := hkdf.Key(s.Hash.New, key, nil, KDFLabel+"/enc/"+s.Name, KeyBytes)
 	if err != nil {
 		return nil, sfierr.New(sfierr.ErrArgument, "key derivation failed")
 	}
-	mac, err := hkdf.Key(sha256.New, key, nil, KDFLabel+"/mac", KeyBytes)
+	mac, err := hkdf.Key(s.Hash.New, key, nil, KDFLabel+"/"+s.MacLabel, s.TagBytes)
 	if err != nil {
 		return nil, sfierr.New(sfierr.ErrArgument, "key derivation failed")
 	}
@@ -150,7 +166,7 @@ func New(key []byte, s Suite) (*Cipher, error) {
 func NewByName(key []byte, name string) (*Cipher, error) {
 	s, ok := SuiteByName(name)
 	if !ok {
-		return nil, sfierr.New(sfierr.ErrArgument, "cipher must be one of: aes-256-ctr, chacha20")
+		return nil, sfierr.New(sfierr.ErrArgument, "cipher must be one of: "+suiteNames)
 	}
 	return New(key, s)
 }
@@ -244,14 +260,14 @@ func (c *Cipher) DecryptInPlace(ct []uint8, nonce []byte) error {
 	return nil
 }
 
-// Tag is HMAC-SHA256(macKey, data).
+// Tag is HMAC(macKey, data) with the suite's hash, never truncated.
 func (c *Cipher) Tag(data []byte) []byte {
-	m := hmac.New(sha256.New, c.macKey)
+	m := hmac.New(c.suite.Hash.New, c.macKey)
 	m.Write(data)
 	return m.Sum(nil)
 }
 
 // Verify checks the tag in constant time.
 func (c *Cipher) Verify(data, tag []byte) bool {
-	return len(tag) == TagBytes && hmac.Equal(c.Tag(data), tag)
+	return len(tag) == c.suite.TagBytes && hmac.Equal(c.Tag(data), tag)
 }

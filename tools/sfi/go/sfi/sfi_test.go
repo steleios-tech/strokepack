@@ -149,7 +149,7 @@ func TestHeaderRefusals(t *testing.T) {
 		msg  string
 	}{
 		{"suite 0", with(4, 0), "unknown cipher suite 0"},
-		{"suite 3", with(4, 3), "unknown cipher suite 3"},
+		{"suite 5", with(4, 5), "unknown cipher suite 5"},
 		{"suite 255", with(4, 255), "unknown cipher suite 255"},
 		{"version 1", with(3, 1), "unknown version 1"},
 		{"version 3", with(3, 3), "unknown version 3"},
@@ -208,14 +208,39 @@ func TestWrongKey(t *testing.T) {
 }
 
 func TestSuiteRelabelRefused(t *testing.T) {
-	// Moving a file to the other suite id must fail on the tag.
+	// Moving a file to another suite id fails on the tag (same tag length)
+	// or on the length check (another tag length).
 	v := vectors.Load(t)
 	key := vectors.Hex(t, v.Key)
 	for _, s := range v.Suites {
-		bad := vectors.Hex(t, s.File)
-		bad[4] = 3 - bad[4]
-		if _, err := Open(bad, key); !errors.Is(err, sfierr.ErrDamaged) {
-			t.Errorf("%s relabelled: got %v", s.Name, err)
+		for id := uint8(1); id <= 4; id++ {
+			if id == s.ID {
+				continue
+			}
+			bad := vectors.Hex(t, s.File)
+			bad[4] = id
+			_, err := Open(bad, key)
+			other, _ := surface.SuiteByID(id)
+			want := sfierr.ErrDamaged
+			if other.TagBytes != s.TagBytes {
+				want = sfierr.ErrHeader
+			}
+			if !errors.Is(err, want) {
+				t.Errorf("%s relabelled as %d: got %v", s.Name, id, err)
+			}
+		}
+	}
+}
+
+func TestTagLengthIsTheSuites(t *testing.T) {
+	v := vectors.Load(t)
+	key := vectors.Hex(t, v.Key)
+	for _, s := range v.Suites {
+		file := vectors.Hex(t, s.File)
+		for _, bad := range [][]byte{file[:len(file)-1], file[:len(file)-s.TagBytes], append(slices.Clone(file), 0)} {
+			if _, err := Open(bad, key); !errors.Is(err, sfierr.ErrHeader) {
+				t.Errorf("%s with %d bytes: got %v", s.Name, len(bad), err)
+			}
 		}
 	}
 }

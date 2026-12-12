@@ -25,7 +25,8 @@ final class ReaderValidationTest extends TestCase
     {
         foreach (array_keys(Vectors::suites()) as $suite) {
             $n = strlen(Vectors::file($suite));
-            foreach ([0, 1, 3, 5, 6, 7, 20, 30, 61, 62, $n - 33, $n - 32, $n - 1] as $len) {
+            $t = CipherSuite::fromName($suite)->tagBytes();
+            foreach (array_unique([0, 1, 3, 5, 6, 7, 20, 30, 61, 62, $n - $t - 1, $n - $t, $n - 33, $n - 32, $n - 1]) as $len) {
                 yield "$suite to $len bytes" => [$suite, $len];
             }
         }

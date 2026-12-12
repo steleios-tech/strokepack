@@ -6,27 +6,34 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * HKDF-SHA256 (RFC 5869) with an empty salt. JDK 24 has javax.crypto.KDF only
- * as a preview API, so extract and expand are written out with HmacSHA256.
+ * HKDF (RFC 5869) with an empty salt, over HmacSHA256, HmacSHA384 or
+ * HmacSHA512. JDK 24 has javax.crypto.KDF only as a preview API, so extract
+ * and expand are written out with the HMAC.
  */
 final class Hkdf {
-    private static final String HMAC = "HmacSHA256";
-    private static final int HASH_LEN = 32;
-
     private Hkdf() {}
 
-    static byte[] derive(byte[] ikm, byte[] info, int length) {
-        if (ikm == null || info == null || length < 1 || length > 255 * HASH_LEN) {
+    static byte[] derive(String hmac, byte[] ikm, byte[] info, int length) {
+        if (hmac == null || ikm == null || info == null) {
+            throw new IllegalArgumentException("bad HKDF arguments");
+        }
+        int hashLen = switch (hmac) {
+            case "HmacSHA256" -> 32;
+            case "HmacSHA384" -> 48;
+            case "HmacSHA512" -> 64;
+            default -> throw new IllegalArgumentException("bad HKDF hash");
+        };
+        if (length < 1 || length > 255 * hashLen) {
             throw new IllegalArgumentException("bad HKDF arguments");
         }
         byte[] prk = null;
         try {
-            Mac mac = Mac.getInstance(HMAC);
+            Mac mac = Mac.getInstance(hmac);
             // Extract: an empty salt means HashLen zero bytes (RFC 5869 §2.2).
-            mac.init(new SecretKeySpec(new byte[HASH_LEN], HMAC));
+            mac.init(new SecretKeySpec(new byte[hashLen], hmac));
             prk = mac.doFinal(ikm);
             // Expand.
-            mac.init(new SecretKeySpec(prk, HMAC));
+            mac.init(new SecretKeySpec(prk, hmac));
             byte[] out = new byte[length];
             byte[] t = new byte[0];
             int at = 0;
@@ -43,7 +50,7 @@ final class Hkdf {
             Arrays.fill(t, (byte) 0);
             return out;
         } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("HmacSHA256 unavailable", e);
+            throw new IllegalStateException(hmac + " unavailable", e);
         } finally {
             if (prk != null) {
                 Arrays.fill(prk, (byte) 0);

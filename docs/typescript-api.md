@@ -91,6 +91,7 @@ Always encrypts (`--encrypt`). Signs the pack if the instance has a `signKey`.
 | `base` | `string` | A full pack; store only the difference from it (a delta). |
 | `release` | `number` | Release number in the authenticated header; a whole number from 1. |
 | `packed` | `boolean` | Write packed strokes (five per byte, about 5.8x smaller). |
+| `hash` | `HashName` | The hash suite: `"sha256"` (default), `"sha384"` or `"sha512"`. Checked with `validHash`. See [hash suites](pack-format.md#hash-suites). |
 
 #### manifest
 
@@ -107,7 +108,7 @@ Signs one manifest covering 1 to 1,024 packs. Each `ManifestEntry` is `{ name, p
 | `packed` | `boolean` | Packed strokes. |
 | `merkle` | `boolean` | Merkle form: `output` is a folder, with one proof per pack at `<output>/<name>.spp`. |
 
-Returns `ManifestWritten`: `form` (`"list"` or `"merkle"`), `entries`, `manifestVersion`, `expires` (Unix seconds), and for the Merkle form `merkleRoot` (64 hex characters), `proofBytesMin` and `proofBytesMax`. It throws if strokepack reports a different form than requested.
+Returns `ManifestWritten`: `form` (`"list"` or `"merkle"`), `hash` (the suite of the packs, which the manifest takes), `entries`, `manifestVersion`, `expires` (Unix seconds), and for the Merkle form `merkleRoot` (64, 96 or 128 hex characters, by suite), `proofBytesMin` and `proofBytesMax`. It throws if strokepack reports a different form than requested.
 
 Checks before running: a `signKey` is set, `output` is a valid path, `entries` is an array of 1 to 1,024 objects, every name passes `validPackName`, no name appears twice, every pack path passes `validPath`, and `manifestVersion` passes `validRelease`.
 
@@ -149,6 +150,7 @@ writeFileSync(
     threshold: 2,
     rootKeys: ["./keys/root-a.pub", "./keys/root-b.pub", "./keys/root-c.pub"],
     roles: [{ name: "planes", keys: ["./keys/planes.pub"], prefixes: ["planes/"] }],
+    hash: "sha384", // optional: the root's hash suite
   }),
 );
 new StrokepackCli(exe, secret).trustRoot("root-v1.spt", "root-v1.spec");
@@ -176,6 +178,7 @@ Unpacks a pack covered by a list manifest or a Merkle proof, writing the output 
 | `minManifestVersion` | `number` | Refuse older manifests, on top of the stored version. |
 | `minRelease` | `number` | Refuse older releases. |
 | `trust` | `string` | The trusted root file, instead of a verify key. |
+| `minHash` | `HashName` | Refuse a manifest, proof or pack whose hash suite is weaker. A trust root's own suite applies too. |
 
 The instance must have a `verifyKey` **or** the call must pass `trust`, never both and never neither. Otherwise the call throws `UpdateError("signature_failed")` before running strokepack.
 
@@ -184,9 +187,10 @@ After strokepack succeeds, the wrapper checks its report and throws `UpdateError
 - the signature status is not `verified`, or the reported name differs from `name` (`signature_failed`);
 - the verify key is hybrid but the manifest's signature is not (`signature_failed`);
 - the release is below `minRelease`, or the manifest version below `minManifestVersion` (`rollback_refused`);
-- a trust root was requested but not reported, or reported but not requested (`signature_failed`).
+- a trust root was requested but not reported, or reported but not requested (`signature_failed`);
+- the reported hash suite is missing, unknown or weaker than `minHash` (`auth_failed`).
 
-`ManifestUnpacked` extends `Unpacked` with `name`, `manifestVersion`, `manifestExpires` and, with `trust`, `trustRootVersion` and `role`.
+`ManifestUnpacked` extends `Unpacked` (including `hash`) with `name`, `manifestVersion`, `manifestExpires` and, with `trust`, `trustRootVersion` and `role`.
 
 ```ts
 const device = new StrokepackCli(exe, secret); // no verify key: uses the trust root
@@ -206,11 +210,11 @@ console.log(r.role, r.trustRootVersion);
 unpackToBytes(input: string, maxBytes: number, opts?: UnpackOptions): Unpacked
 ```
 
-Unpacks a pack without a manifest, to memory. Options: `base` (the full pack a delta was made against) and `minRelease`.
+Unpacks a pack without a manifest, to memory. Options: `base` (the full pack a delta was made against), `minRelease` and `minHash` (refuse a weaker hash suite; the wrapper also checks the reported suite against it and throws `UpdateError("auth_failed")`).
 
 If the instance has a `verifyKey`, the wrapper requires the report to say `verified`, and requires a signature of the key's own scheme when the key is hybrid (`schemeAccepted`). Without a `verifyKey`, unsigned packs are accepted and `signature` is `"none"` or `"unchecked"`.
 
-`Unpacked` has `data` (`Uint8Array`), `release` (0 means none), `signature` (`"verified"`, `"unchecked"` or `"none"`) and `signatureScheme` (`"ed25519"`, `"ed25519+ml-dsa-65"`, `"ed25519+ml-dsa-87"` or `"none"`).
+`Unpacked` has `data` (`Uint8Array`), `hash` (the pack's hash suite), `release` (0 means none), `signature` (`"verified"`, `"unchecked"` or `"none"`) and `signatureScheme` (`"ed25519"`, `"ed25519+ml-dsa-65"`, `"ed25519+ml-dsa-87"` or `"none"`).
 
 #### convert
 
@@ -238,9 +242,11 @@ Every method validates its arguments with these exported functions. They throw a
 | `validMinimum(n, what)` | `undefined` (meaning 0) or a safe integer from 0 | `null` (refused, so a missing minimum can't silently skip a rollback check), negatives, fractions, non-numbers |
 | `validPackName(name)` | 1 to 64 characters of `A-Z a-z 0-9 . _ - /`, not starting with `.` or `/` | `..`, `//`, other characters, non-strings |
 | `validStartTime(t)` | a safe integer from `MIN_START_TIME`, or a `"YYYY-MM-DD"` string from `"2026-01-01"` | anything else, including the `YYYY-MM-DDTHH:MM:SSZ` form the CLI accepts |
+| `validHash(h, what?)` | `"sha256"`, `"sha384"` or `"sha512"` | any other value, including other spellings such as `"SHA384"` or `"sha-384"` |
+| `hashAtLeast(hash, min)` | returns whether `hash` is at least as strong as `min` (`sha256` < `sha384` < `sha512`) | (no validation: pass `HashName`s) |
 | `trustRootSpecText(spec)` | a `TrustRootSpec` | see below |
 
-`trustRootSpecText(spec: TrustRootSpec): string` returns the spec file text. It checks that `expiresInSeconds` is 1 to `MAX_ROOT_LIFETIME_SECONDS`, there are 1 to 16 root keys, `threshold` is 1 to the number of root keys, there are at most 16 roles, each role has a valid unique name and at least one key and prefix, and every key path is a non-empty string without whitespace, `#` or NUL. `version` must pass `validRelease`.
+`trustRootSpecText(spec: TrustRootSpec): string` returns the spec file text. It checks that `expiresInSeconds` is 1 to `MAX_ROOT_LIFETIME_SECONDS`, there are 1 to 16 root keys, `threshold` is 1 to the number of root keys, there are at most 16 roles, each role has a valid unique name and at least one key and prefix, and every key path is a non-empty string without whitespace, `#` or NUL. `version` must pass `validRelease`, and an optional `hash` must pass `validHash`.
 
 > `validPackName` allows a leading `-`, as the format does, but the command line then reads the name as an option and refuses it. Start names with a letter, digit or `_`.
 

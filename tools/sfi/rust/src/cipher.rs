@@ -2,24 +2,24 @@
 
 use crate::error::{Corruption, Result, SfiError};
 use crate::key::MasterKey;
-use crate::suite::CipherSuite;
+use crate::suite::{CipherSuite, SuiteHash};
 use crate::trits::byte_trits;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::{Sha256, Sha384, Sha512};
 use std::fmt;
 
 const KDF_LABEL: &str = "lang-sphere/surface-cipher/v2";
 const CHUNK: usize = 64 * 1024;
-
-type HmacSha256 = Hmac<Sha256>;
+/// The longest MAC key and tag of any suite (HMAC-SHA512).
+pub const MAX_TAG_BYTES: usize = 64;
 
 /// Sub-keys and keystream for one master key and one suite.
 /// `Debug` never prints key bytes.
 pub struct SurfaceCipher {
     suite: CipherSuite,
     enc_key: [u8; 32],
-    mac_key: [u8; 32],
+    mac_key: [u8; MAX_TAG_BYTES], // the first `suite.tag_bytes()` are used
 }
 
 impl fmt::Debug for SurfaceCipher {
@@ -34,26 +34,80 @@ impl Drop for SurfaceCipher {
     fn drop(&mut self) {
         // Best effort without `unsafe`/extra crates: the compiler may elide it.
         self.enc_key = [0; 32];
-        self.mac_key = [0; 32];
+        self.mac_key = [0; MAX_TAG_BYTES];
     }
 }
 
-fn subkey(key: &MasterKey, label: &str) -> Result<[u8; 32]> {
+/// HKDF (empty salt) of the master key with `hash`, into all of `out`.
+fn subkey(key: &MasterKey, hash: SuiteHash, label: &str, out: &mut [u8]) -> Result<()> {
     let info = format!("{KDF_LABEL}/{label}");
-    let mut out = [0u8; 32];
-    Hkdf::<Sha256>::new(Some(&[]), key.as_bytes())
-        .expand(info.as_bytes(), &mut out)
-        .map_err(|_| SfiError::InvalidArgument("HKDF output length"))?;
-    Ok(out)
+    let salt: Option<&[u8]> = Some(&[]);
+    let done = match hash {
+        SuiteHash::Sha256 => Hkdf::<Sha256>::new(salt, key.as_bytes()).expand(info.as_bytes(), out),
+        SuiteHash::Sha384 => Hkdf::<Sha384>::new(salt, key.as_bytes()).expand(info.as_bytes(), out),
+        SuiteHash::Sha512 => Hkdf::<Sha512>::new(salt, key.as_bytes()).expand(info.as_bytes(), out),
+    };
+    done.map_err(|_| SfiError::InvalidArgument("HKDF output length"))
+}
+
+/// HMAC with one of the suite hashes.
+enum AnyHmac {
+    Sha256(Hmac<Sha256>),
+    Sha384(Hmac<Sha384>),
+    Sha512(Hmac<Sha512>),
+}
+
+impl AnyHmac {
+    fn new(hash: SuiteHash, key: &[u8]) -> Result<Self> {
+        let bad = |_| SfiError::InvalidArgument("HMAC key length");
+        Ok(match hash {
+            SuiteHash::Sha256 => Self::Sha256(Hmac::new_from_slice(key).map_err(bad)?),
+            SuiteHash::Sha384 => Self::Sha384(Hmac::new_from_slice(key).map_err(bad)?),
+            SuiteHash::Sha512 => Self::Sha512(Hmac::new_from_slice(key).map_err(bad)?),
+        })
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        match self {
+            Self::Sha256(m) => m.update(data),
+            Self::Sha384(m) => m.update(data),
+            Self::Sha512(m) => m.update(data),
+        }
+    }
+
+    fn finalize(self) -> Vec<u8> {
+        match self {
+            Self::Sha256(m) => m.finalize().into_bytes().to_vec(),
+            Self::Sha384(m) => m.finalize().into_bytes().to_vec(),
+            Self::Sha512(m) => m.finalize().into_bytes().to_vec(),
+        }
+    }
+
+    /// Constant-time comparison of the full tag (a shorter `tag` fails).
+    fn verify(self, tag: &[u8]) -> bool {
+        match self {
+            Self::Sha256(m) => m.verify_slice(tag).is_ok(),
+            Self::Sha384(m) => m.verify_slice(tag).is_ok(),
+            Self::Sha512(m) => m.verify_slice(tag).is_ok(),
+        }
+    }
 }
 
 impl SurfaceCipher {
     pub fn new(key: &MasterKey, suite: CipherSuite) -> Result<Self> {
-        Ok(Self {
+        let mut c = Self {
             suite,
-            enc_key: subkey(key, &format!("enc/{}", suite.name()))?,
-            mac_key: subkey(key, "mac")?,
-        })
+            enc_key: [0; 32],
+            mac_key: [0; MAX_TAG_BYTES],
+        };
+        let hash = suite.hash();
+        subkey(key, hash, &format!("enc/{}", suite.name()), &mut c.enc_key)?;
+        let mac = c
+            .mac_key
+            .get_mut(..suite.tag_bytes())
+            .ok_or(SfiError::InvalidArgument("HMAC key length"))?;
+        subkey(key, hash, suite.mac_label(), mac)?;
+        Ok(c)
     }
 
     pub fn suite(&self) -> CipherSuite {
@@ -65,9 +119,12 @@ impl SurfaceCipher {
         &self.enc_key
     }
 
-    /// The derived MAC sub-key. Secret: exposed for conformance tests.
-    pub fn mac_key(&self) -> &[u8; 32] {
-        &self.mac_key
+    /// The derived MAC sub-key (`suite.tag_bytes()` long). Secret: exposed
+    /// for conformance tests.
+    pub fn mac_key(&self) -> &[u8] {
+        self.mac_key
+            .get(..self.suite.tag_bytes())
+            .unwrap_or(&self.mac_key)
     }
 
     /// The first `count` keystream trits: bytes ≥ 243 skipped, 5 trits each.
@@ -91,19 +148,23 @@ impl SurfaceCipher {
         Ok(out)
     }
 
-    /// HMAC-SHA256 tag over `data` with the MAC sub-key.
-    pub fn tag(&self, data: &[u8]) -> Result<[u8; 32]> {
+    /// HMAC tag over `data` with the MAC sub-key and the suite's hash
+    /// (`suite.tag_bytes()` long).
+    pub fn tag(&self, data: &[u8]) -> Result<Vec<u8>> {
         let mut mac = self.mac()?;
         mac.update(data);
-        Ok(mac.finalize().into_bytes().into())
+        Ok(mac.finalize())
     }
 
-    /// Constant-time tag check.
+    /// Constant-time tag check; the tag must be the suite's full length.
     pub fn verify(&self, data: &[u8], tag: &[u8]) -> Result<()> {
         let mut mac = self.mac()?;
         mac.update(data);
-        mac.verify_slice(tag)
-            .map_err(|_| SfiError::Damaged(Corruption::Tag))
+        if tag.len() == self.suite.tag_bytes() && mac.verify(tag) {
+            Ok(())
+        } else {
+            Err(SfiError::Damaged(Corruption::Tag))
+        }
     }
 
     /// `p[i] = (c[i] − k[i]) mod 3`, in place.
@@ -118,8 +179,7 @@ impl SurfaceCipher {
         Ok(())
     }
 
-    fn mac(&self) -> Result<HmacSha256> {
-        HmacSha256::new_from_slice(&self.mac_key)
-            .map_err(|_| SfiError::InvalidArgument("HMAC key length"))
+    fn mac(&self) -> Result<AnyHmac> {
+        AnyHmac::new(self.suite.hash(), self.mac_key())
     }
 }

@@ -49,12 +49,14 @@ class ConformanceTest {
     }
 
     @Test
-    void bothSuitesArePublishedAndKnown() {
-        assertEquals(List.of("aes-256-ctr", "chacha20"),
+    void everySuiteIsPublishedAndKnown() {
+        assertEquals(List.of("aes-256-ctr", "chacha20", "aes-256-ctr-sha384", "aes-256-ctr-sha512"),
                 Vectors.allSuites().stream().map(Vectors.Suite::name).toList());
         for (Vectors.Suite s : Vectors.allSuites()) {
             CipherSuite known = CipherSuite.byId(s.id()).orElseThrow();
             assertEquals(s.name(), known.suiteName());
+            assertEquals(s.tagBytes(), known.tagBytes());
+            assertEquals("Hmac" + s.hash().toUpperCase(java.util.Locale.ROOT), known.hmac());
         }
         assertEquals(CipherSuite.values().length, Vectors.allSuites().size());
     }
@@ -64,7 +66,15 @@ class ConformanceTest {
     void subKeys(Vectors.Suite s) throws SfiException {
         SurfaceCipher c = new SurfaceCipher(Vectors.get().key(), CipherSuite.byName(s.name()));
         assertEquals(s.encKey(), Vectors.hex(c.encKey()));
-        assertEquals(Vectors.get().macKey(), Vectors.hex(c.macKey()));
+        assertEquals(s.macKey(), Vectors.hex(c.macKey()));
+        assertEquals(s.tagBytes(), c.macKey().length);
+    }
+
+    @Test
+    void sha256SuitesShareTheTopLevelMacKey() {
+        for (Vectors.Suite s : Vectors.allSuites()) {
+            assertEquals(s.hash().equals("sha256"), s.macKey().equals(Vectors.get().macKey()), s.name());
+        }
     }
 
     @ParameterizedTest(name = "{0}")
@@ -153,11 +163,49 @@ class ConformanceTest {
         }
     }
 
+    /** Same tag length: the tag fails. Another tag length: the length check fails. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("suites")
+    void relabellingTheSuiteIsRefused(Vectors.Suite s) {
+        for (CipherSuite other : CipherSuite.values()) {
+            if (other.id() == s.id()) {
+                continue;
+            }
+            byte[] file = s.file().clone();
+            file[4] = (byte) other.id();
+            SfiException e = assertThrows(SfiException.class, () -> SealedIndex.open(file, Vectors.get().key()));
+            if (other.tagBytes() == s.tagBytes()) {
+                assertEquals(SfiException.Reason.TAG_MISMATCH, e.reason(), other.suiteName());
+            } else {
+                assertEquals("not a sealed index: length does not match the header", e.getMessage(),
+                        other.suiteName());
+            }
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("suites")
+    void tagLengthIsTheSuites(Vectors.Suite s) {
+        byte[] f = s.file();
+        for (byte[] bad : List.of(java.util.Arrays.copyOf(f, f.length - 1),
+                java.util.Arrays.copyOf(f, f.length - s.tagBytes()), java.util.Arrays.copyOf(f, f.length + 1))) {
+            SfiException e = assertThrows(SfiException.class, () -> SealedIndex.open(bad, Vectors.get().key()));
+            assertEquals(SfiException.Reason.INVALID_HEADER, e.reason(), s.name() + " " + bad.length);
+        }
+    }
+
     @Test
-    void relabellingTheSuiteBreaksTheTag() {
-        byte[] file = Vectors.file("chacha20");
-        file[4] = 1;
-        SfiException e = assertThrows(SfiException.class, () -> SealedIndex.open(file, Vectors.get().key()));
+    void tagOfAnotherHashIsRefused() throws Exception {
+        // An HMAC-SHA512 tag cut to 48 bytes must not pass as HMAC-SHA384.
+        Vectors.Suite s = Vectors.allSuites().stream()
+                .filter(x -> x.name().equals("aes-256-ctr-sha384")).findFirst().orElseThrow();
+        byte[] f = s.file().clone();
+        int body = f.length - 48;
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA512");
+        mac.init(new javax.crypto.spec.SecretKeySpec(java.util.HexFormat.of().parseHex(s.macKey()), "HmacSHA512"));
+        mac.update(f, 0, body);
+        System.arraycopy(mac.doFinal(), 0, f, body, 48);
+        SfiException e = assertThrows(SfiException.class, () -> SealedIndex.open(f, Vectors.get().key()));
         assertEquals(SfiException.Reason.TAG_MISMATCH, e.reason());
     }
 

@@ -11,8 +11,6 @@ const MAGIC: &[u8; 3] = b"SFI";
 const VERSION: u8 = 2;
 /// Nonce length in bytes.
 pub const NONCE_BYTES: usize = 12;
-/// HMAC-SHA256 tag length in bytes.
-pub const TAG_BYTES: usize = 32;
 /// Largest word count.
 pub const MAX_WORDS: u32 = 5_000_000;
 /// Longest possible stroke stream for the limits above.
@@ -56,9 +54,10 @@ pub fn open_index(data: &[u8], key: &MasterKey) -> Result<OpenedIndex> {
     let suite_id = byte(4)?;
     let suite =
         CipherSuite::from_id(suite_id).ok_or(not_sealed(HeaderError::UnknownSuite(suite_id)))?;
+    let tag_bytes = suite.tag_bytes();
     let lang_len = usize::from(byte(5)?);
     let header = 6 + lang_len + 8 + NONCE_BYTES;
-    if data.len() < header + TAG_BYTES {
+    if data.len() < header + tag_bytes {
         return Err(not_sealed(HeaderError::TooShort));
     }
     let lang = data
@@ -77,14 +76,14 @@ pub fn open_index(data: &[u8], key: &MasterKey) -> Result<OpenedIndex> {
         return Err(not_sealed(HeaderError::StreamTooLong));
     }
     let trits = usize::try_from(trits).map_err(|_| not_sealed(HeaderError::StreamTooLong))?;
-    if data.len() != header + packed_len(trits) + TAG_BYTES {
+    if data.len() != header + packed_len(trits) + tag_bytes {
         return Err(not_sealed(HeaderError::LengthMismatch));
     }
     let nonce: [u8; NONCE_BYTES] = data
         .get(at + 8..header)
         .and_then(|b| b.try_into().ok())
         .ok_or(not_sealed(HeaderError::TooShort))?;
-    let body_end = data.len() - TAG_BYTES;
+    let body_end = data.len() - tag_bytes;
     let (signed, tag) = data.split_at(body_end);
 
     let cipher = SurfaceCipher::new(key, suite)?;

@@ -2,9 +2,13 @@
 //! updates so a replayed (older) manifest or a reset clock can't fool it.
 //!
 //! ```text
-//! "SPD" | version 1 | last manifest version u64 BE | time floor u64 BE (Unix s)
-//!       | SHA-256 of everything before it (32)
+//! "SPD" | format | last manifest version u64 BE | time floor u64 BE (Unix s)
+//!       | checksum of everything before it
 //! ```
+//!
+//! Format 2 (written now) has a SHA-384 checksum (48 bytes); format 1, from
+//! earlier builds, a SHA-256 one (32) and is still read, then rewritten as
+//! format 2 on the next save.
 //!
 //! * **Last manifest version**: the highest version this device accepted.
 //!   A manifest with a lower version is refused (rollback).
@@ -20,15 +24,20 @@
 //! binary itself.
 
 use crate::error::PackError;
+use crate::hash::HashSuite;
 use crate::manifest::{Clock, MIN_PLAUSIBLE_UNIX};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 3] = b"SPD";
-const FORMAT: u8 = 1;
-pub const STATE_BYTES: usize = 3 + 1 + 8 + 8 + 32;
+/// The format written, and its checksum.
+const FORMAT: u8 = 2;
+const SUITE: HashSuite = HashSuite::Sha384;
+pub const STATE_BYTES: usize = 3 + 1 + 8 + 8 + 48;
+/// Format 1 (SHA-256 checksum), read for files earlier builds wrote.
+const FORMAT_1: u8 = 1;
+const STATE_1_BYTES: usize = 3 + 1 + 8 + 8 + 32;
 /// Start times must be before year 10000 (253,402,300,800 s).
 pub const MAX_START_TIME: u64 = 253_402_300_800;
 
@@ -45,24 +54,26 @@ impl DeviceState {
         out.push(FORMAT);
         out.extend_from_slice(&self.manifest_version.to_be_bytes());
         out.extend_from_slice(&self.time_floor.to_be_bytes());
-        let sum = Sha256::digest(&out);
-        out.extend_from_slice(&sum);
+        let sum = SUITE.digest(&out);
+        out.extend_from_slice(sum.as_bytes());
         out
     }
 
     pub fn from_bytes(b: &[u8]) -> Result<Self, PackError> {
         let bad = |why: &str| PackError::Format(format!("device state file {why}"));
-        if b.len() != STATE_BYTES {
-            return Err(bad("has the wrong length"));
-        }
-        if &b[..3] != MAGIC {
+        if b.len() < 4 || &b[..3] != MAGIC {
             return Err(bad("is not a strokepack device state"));
         }
-        if b[3] != FORMAT {
-            return Err(bad("has an unknown format version"));
+        let (suite, len) = match b[3] {
+            FORMAT => (SUITE, STATE_BYTES),
+            FORMAT_1 => (HashSuite::Sha256, STATE_1_BYTES),
+            _ => return Err(bad("has an unknown format version")),
+        };
+        if b.len() != len {
+            return Err(bad("has the wrong length"));
         }
-        let (body, sum) = b.split_at(STATE_BYTES - 32);
-        if Sha256::digest(body).as_slice() != sum {
+        let (body, sum) = b.split_at(len - suite.bytes());
+        if suite.digest(body).as_bytes() != sum {
             return Err(bad("is damaged (checksum mismatch)"));
         }
         let u64_at = |i: usize| u64::from_be_bytes(b[i..i + 8].try_into().expect("8 bytes"));
@@ -228,6 +239,41 @@ mod tests {
             DeviceState::from_bytes(&DeviceState::default().to_bytes()).unwrap(),
             DeviceState::default()
         );
+    }
+
+    /// A format-1 file (SHA-256 checksum), as earlier builds wrote it.
+    fn format_1(s: DeviceState) -> Vec<u8> {
+        let mut out = b"SPD\x01".to_vec();
+        out.extend_from_slice(&s.manifest_version.to_be_bytes());
+        out.extend_from_slice(&s.time_floor.to_be_bytes());
+        let sum = HashSuite::Sha256.digest(&out);
+        out.extend_from_slice(sum.as_bytes());
+        out
+    }
+
+    #[test]
+    fn format_1_files_are_still_read_and_saved_as_format_2() {
+        let s = DeviceState {
+            manifest_version: 9,
+            time_floor: T,
+        };
+        let old = format_1(s);
+        assert_eq!(old.len(), STATE_1_BYTES);
+        assert_eq!(DeviceState::from_bytes(&old).unwrap(), s);
+        let new = DeviceState::from_bytes(&old).unwrap().to_bytes();
+        assert_eq!((new[3], new.len()), (FORMAT, STATE_BYTES));
+        // damage, and a format byte that names the other layout, are refused
+        for i in 0..old.len() {
+            let mut bad = old.clone();
+            bad[i] ^= 1;
+            assert!(DeviceState::from_bytes(&bad).is_err(), "byte {i}");
+        }
+        let mut relabelled = old.clone();
+        relabelled[3] = FORMAT;
+        assert!(DeviceState::from_bytes(&relabelled).is_err());
+        let mut relabelled = new.clone();
+        relabelled[3] = FORMAT_1;
+        assert!(DeviceState::from_bytes(&relabelled).is_err());
     }
 
     #[test]

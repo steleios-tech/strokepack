@@ -16,8 +16,11 @@ func TestSuitesMatchVectors(t *testing.T) {
 	}
 	for _, s := range v.Suites {
 		got, ok := SuiteByID(s.ID)
-		if !ok || got.Name != s.Name {
+		if !ok || got.Name != s.Name || got.TagBytes != s.TagBytes || got.Hash.Size() != s.TagBytes {
 			t.Errorf("suite %d: got %+v", s.ID, got)
+		}
+		if want := map[string]string{"sha256": "SHA-256", "sha384": "SHA-384", "sha512": "SHA-512"}[s.Hash]; got.Hash.String() != want {
+			t.Errorf("suite %d: hash %v, vectors %q", s.ID, got.Hash, s.Hash)
 		}
 	}
 	if v.KDFLabel != KDFLabel {
@@ -37,8 +40,11 @@ func TestSubKeys(t *testing.T) {
 			if got := hex.EncodeToString(c.EncKey()); got != s.EncKey {
 				t.Errorf("encKey = %s", got)
 			}
-			if got := hex.EncodeToString(c.MacKey()); got != v.MacKey {
+			if got := hex.EncodeToString(c.MacKey()); got != s.MacKey {
 				t.Errorf("macKey = %s", got)
+			}
+			if len(c.MacKey()) != s.TagBytes {
+				t.Errorf("macKey is %d bytes", len(c.MacKey()))
 			}
 		})
 	}
@@ -104,7 +110,13 @@ func TestBadArguments(t *testing.T) {
 		{"short key", func() error { _, err := NewByName(key[:31], "chacha20"); return err }},
 		{"long key", func() error { _, err := NewByName(append(key, 0), "chacha20"); return err }},
 		{"unknown suite name", func() error { _, err := NewByName(key, "rc4"); return err }},
-		{"unknown suite id", func() error { _, err := New(key, Suite{ID: 3, Name: "x"}); return err }},
+		{"unknown suite id", func() error { _, err := New(key, Suite{ID: 5, Name: "x"}); return err }},
+		{"suite with the wrong hash", func() error {
+			s, _ := SuiteByID(3)
+			s.Hash = 0
+			_, err := New(key, s)
+			return err
+		}},
 		{"mislabelled suite", func() error { _, err := New(key, Suite{ID: 1, Name: "chacha20"}); return err }},
 		{"short nonce", func() error {
 			c, _ := NewByName(key, "chacha20")
@@ -128,7 +140,7 @@ func TestBadArguments(t *testing.T) {
 			}
 		})
 	}
-	for _, id := range []uint8{0, 3, 255} {
+	for _, id := range []uint8{0, 5, 255} {
 		if _, ok := SuiteByID(id); ok {
 			t.Errorf("suite id %d accepted", id)
 		}

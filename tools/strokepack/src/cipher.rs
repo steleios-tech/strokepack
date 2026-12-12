@@ -1,16 +1,19 @@
-//! Passphrase encryption: PBKDF2-HMAC-SHA256 -> AES-256-GCM, the same
-//! construction as the TypeScript `StrokeCipher`. The pack header is passed as
+//! Passphrase encryption: PBKDF2 with HMAC-SHA256, -SHA384 or -SHA512 (the
+//! pack's hash suite) -> AES-256-GCM, the same construction as the TypeScript
+//! `StrokeCipher`. The pack header, version byte included, is passed as
 //! associated data, so any change to it makes decryption fail.
 
 use crate::error::PackError;
+use crate::hash::HashSuite;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
-use sha2::Sha256;
+use sha2::{Sha256, Sha384, Sha512};
 
 pub const SALT_BYTES: usize = 16;
 pub const IV_BYTES: usize = 12;
 pub const TAG_BYTES: usize = 16;
-/// OWASP 2023 guidance for PBKDF2-HMAC-SHA256.
+/// OWASP 2023 guidance for PBKDF2-HMAC-SHA256; used for SHA-384 and SHA-512
+/// too (OWASP asks 210,000 for SHA-512, so this is well above it).
 pub const DEFAULT_ITERATIONS: u32 = 600_000;
 /// A pack may not ask for more than this, so a crafted pack can't hang the server.
 pub const MAX_ITERATIONS: u32 = 5_000_000;
@@ -87,20 +90,39 @@ impl Drop for Key {
 }
 
 pub trait KeyDeriver {
-    fn derive(&self, passphrase: &str, salt: &[u8], iterations: u32) -> Result<Key, PackError>;
+    fn derive(
+        &self,
+        suite: HashSuite,
+        passphrase: &str,
+        salt: &[u8],
+        iterations: u32,
+    ) -> Result<Key, PackError>;
 }
 
-pub struct Pbkdf2Sha256;
+/// PBKDF2 with HMAC-SHA256, -SHA384 or -SHA512 as its PRF, by suite; a
+/// 256-bit key.
+pub struct Pbkdf2;
 
-impl KeyDeriver for Pbkdf2Sha256 {
-    fn derive(&self, passphrase: &str, salt: &[u8], iterations: u32) -> Result<Key, PackError> {
+impl KeyDeriver for Pbkdf2 {
+    fn derive(
+        &self,
+        suite: HashSuite,
+        passphrase: &str,
+        salt: &[u8],
+        iterations: u32,
+    ) -> Result<Key, PackError> {
         validate_passphrase(passphrase)?;
         if iterations == 0 || iterations > MAX_ITERATIONS {
             return Err(PackError::Format("unsafe iteration count".into()));
         }
-        let mut key = [0u8; 32];
-        pbkdf2::pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), salt, iterations, &mut key);
-        Ok(Key(key))
+        let mut key = Key([0u8; 32]);
+        let (pass, out) = (passphrase.as_bytes(), &mut key.0);
+        match suite {
+            HashSuite::Sha256 => pbkdf2::pbkdf2_hmac::<Sha256>(pass, salt, iterations, out),
+            HashSuite::Sha384 => pbkdf2::pbkdf2_hmac::<Sha384>(pass, salt, iterations, out),
+            HashSuite::Sha512 => pbkdf2::pbkdf2_hmac::<Sha512>(pass, salt, iterations, out),
+        }
+        Ok(key)
     }
 }
 
@@ -158,8 +180,8 @@ mod tests {
 
     #[test]
     fn seal_open_round_trip() {
-        let key = Pbkdf2Sha256
-            .derive(PASS, b"0123456789abcdef", 1000)
+        let key = Pbkdf2
+            .derive(HashSuite::Sha256, PASS, b"0123456789abcdef", 1000)
             .unwrap();
         let iv = [7u8; IV_BYTES];
         let sealed = AesGcm.seal(&key, &iv, b"hdr", b"secret").unwrap();
@@ -169,11 +191,16 @@ mod tests {
 
     #[test]
     fn wrong_key_aad_or_tamper_fail_the_same_way() {
-        let key = Pbkdf2Sha256
-            .derive(PASS, b"0123456789abcdef", 1000)
+        let key = Pbkdf2
+            .derive(HashSuite::Sha384, PASS, b"0123456789abcdef", 1000)
             .unwrap();
-        let other = Pbkdf2Sha256
-            .derive("wrong horse battery", b"0123456789abcdef", 1000)
+        let other = Pbkdf2
+            .derive(
+                HashSuite::Sha384,
+                "wrong horse battery",
+                b"0123456789abcdef",
+                1000,
+            )
             .unwrap();
         let iv = [1u8; IV_BYTES];
         let mut sealed = AesGcm.seal(&key, &iv, b"hdr", b"secret").unwrap();
@@ -205,8 +232,66 @@ mod tests {
 
     #[test]
     fn iteration_bounds() {
-        assert!(Pbkdf2Sha256.derive(PASS, b"s", 0).is_err());
-        assert!(Pbkdf2Sha256.derive(PASS, b"s", MAX_ITERATIONS + 1).is_err());
+        for suite in HashSuite::ALL {
+            assert!(Pbkdf2.derive(suite, PASS, b"s", 0).is_err());
+            assert!(
+                Pbkdf2
+                    .derive(suite, PASS, b"s", MAX_ITERATIONS + 1)
+                    .is_err()
+            );
+            assert!(Pbkdf2.derive(suite, "short", b"s", 1).is_err());
+        }
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// PBKDF2-HMAC-SHA256/384/512 known answers for "passwd"/"salt", one
+    /// iteration (the SHA-256 one is RFC 7914 section 11's; all three agree
+    /// with OpenSSL `kdf PBKDF2`). The passphrase rules are bypassed: these
+    /// test the PRF.
+    #[test]
+    fn pbkdf2_known_answers() {
+        let run = |suite: HashSuite| {
+            let mut out = [0u8; 32];
+            match suite {
+                HashSuite::Sha256 => pbkdf2::pbkdf2_hmac::<Sha256>(b"passwd", b"salt", 1, &mut out),
+                HashSuite::Sha384 => pbkdf2::pbkdf2_hmac::<Sha384>(b"passwd", b"salt", 1, &mut out),
+                HashSuite::Sha512 => pbkdf2::pbkdf2_hmac::<Sha512>(b"passwd", b"salt", 1, &mut out),
+            }
+            hex(&out)
+        };
+        assert_eq!(
+            run(HashSuite::Sha256),
+            "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+        );
+        assert_eq!(
+            run(HashSuite::Sha384),
+            "cd3443723a41cf1460cca9efeede428a8898a82d2ad4d1fc5cca08ed3f4d3cb4"
+        );
+        assert_eq!(
+            run(HashSuite::Sha512),
+            "c74319d99499fc3e9013acff597c23c5baf0a0bec5634c46b8352b793e324723"
+        );
+    }
+
+    #[test]
+    fn the_two_suites_derive_different_keys() {
+        let a = Pbkdf2
+            .derive(HashSuite::Sha256, PASS, b"salt", 1000)
+            .unwrap();
+        let b = Pbkdf2
+            .derive(HashSuite::Sha384, PASS, b"salt", 1000)
+            .unwrap();
+        let c = Pbkdf2
+            .derive(HashSuite::Sha512, PASS, b"salt", 1000)
+            .unwrap();
+        assert!(a.0 != b.0 && b.0 != c.0 && a.0 != c.0);
+        // a SHA-384 key can't open what a SHA-256 key sealed
+        let iv = [3u8; IV_BYTES];
+        let sealed = AesGcm.seal(&a, &iv, b"h", b"m").unwrap();
+        assert!(AesGcm.open(&b, &iv, b"h", &sealed).is_err());
     }
 
     #[test]

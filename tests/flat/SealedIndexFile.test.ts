@@ -3,7 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ValidationError } from "../../src/domain/validation.ts";
-import { SUITE_NAMES } from "../../src/services/flat/CipherSuites.ts";
+import {
+	SUITE_NAMES,
+	suiteById,
+	suiteByName,
+} from "../../src/services/flat/CipherSuites.ts";
 import {
 	cipherFromEnv,
 	readSealedBytes,
@@ -12,10 +16,10 @@ import {
 import { FlatWordIndex } from "../../src/services/flat/FlatWordIndex.ts";
 import { SealedIndexFile } from "../../src/services/flat/SealedIndexFile.ts";
 import {
+	MAX_TAG_BYTES,
 	NONCE_BYTES,
 	parseKeyFile,
 	SurfaceCipher,
-	TAG_BYTES,
 } from "../../src/services/flat/SurfaceCipher.ts";
 import { packTrits } from "../../src/services/flat/Trits.ts";
 
@@ -74,13 +78,54 @@ describe("SurfaceCipher", () => {
 		);
 	});
 
-	test("each suite has its own encryption key; the MAC key is shared", () => {
+	test("each suite has its own encryption key; suites 1-2 share a MAC key", () => {
 		const aes = cipher.withSuite("aes-256-ctr");
 		expect(aes.keystream(nonce(1), 100)).not.toEqual(
 			cipher.keystream(nonce(1), 100),
 		);
 		const data = Uint8Array.of(9, 9, 9);
 		expect(aes.tag(data)).toEqual(cipher.tag(data));
+		// suites 3 and 4: the AES-256-CTR cipher, but their own keys
+		const s384 = cipher.withSuite("aes-256-ctr-sha384");
+		const s512 = cipher.withSuite("aes-256-ctr-sha512");
+		for (const c of [s384, s512]) {
+			expect(c.keystream(nonce(1), 100)).not.toEqual(
+				aes.keystream(nonce(1), 100),
+			);
+		}
+		expect(s384.keystream(nonce(1), 100)).not.toEqual(
+			s512.keystream(nonce(1), 100),
+		);
+	});
+
+	test("suites: ids, hashes and tag lengths", () => {
+		expect(SUITE_NAMES).toEqual([
+			"aes-256-ctr",
+			"chacha20",
+			"aes-256-ctr-sha384",
+			"aes-256-ctr-sha512",
+		]);
+		const want = [
+			[1, "sha256", 32],
+			[2, "sha256", 32],
+			[3, "sha384", 48],
+			[4, "sha512", 64],
+		];
+		SUITE_NAMES.forEach((name, i) => {
+			const s = suiteByName(name);
+			expect([s.id, s.hash, s.tagBytes]).toEqual(want[i] as never);
+			expect(suiteById(s.id)).toBe(s);
+			expect(cipher.withSuite(name).tag(Uint8Array.of(1))).toHaveLength(
+				s.tagBytes,
+			);
+		});
+		expect(Math.max(...SUITE_NAMES.map((n) => suiteByName(n).tagBytes))).toBe(
+			MAX_TAG_BYTES,
+		);
+		for (const id of [0, 5, 255]) expect(() => suiteById(id)).toThrow();
+		for (const name of ["aes-256-ctr-sha256", "sha384", "AES-256-CTR", ""]) {
+			expect(() => suiteByName(name)).toThrow();
+		}
 	});
 
 	test("keystream: deterministic per nonce, different per nonce and key", () => {
@@ -116,7 +161,7 @@ describe("SurfaceCipher", () => {
 	test("tag: verifies, refuses changes and wrong lengths", () => {
 		const data = Uint8Array.of(1, 2, 3);
 		const tag = cipher.tag(data);
-		expect(tag).toHaveLength(TAG_BYTES);
+		expect(tag).toHaveLength(32);
 		expect(cipher.verify(data, tag)).toBe(true);
 		expect(cipher.verify(Uint8Array.of(1, 2, 4), tag)).toBe(false);
 		expect(other.verify(data, tag)).toBe(false);
@@ -194,10 +239,48 @@ describe("SealedIndexFile", () => {
 	});
 
 	test("every single-byte change is refused", () => {
-		for (let i = 0; i < file.length; i++) {
-			const bad = file.slice();
-			bad[i] = (bad[i] as number) ^ 1;
-			expect(() => sealed.open(bad)).toThrow(ValidationError);
+		for (const suite of SUITE_NAMES) {
+			const f = new SealedIndexFile(cipher.withSuite(suite)).seal(index, "en");
+			for (let i = 0; i < f.length; i++) {
+				const bad = f.slice();
+				bad[i] = (bad[i] as number) ^ 1;
+				expect(() => sealed.open(bad)).toThrow(ValidationError);
+			}
+		}
+	});
+
+	test("a file relabelled to another suite is refused", () => {
+		for (const from of SUITE_NAMES) {
+			const f = new SealedIndexFile(cipher.withSuite(from)).seal(index, "en");
+			for (const to of SUITE_NAMES.filter((n) => n !== from)) {
+				const bad = f.slice();
+				bad[4] = suiteByName(to).id;
+				// another tag length (a length error) or another key (a tag error)
+				expect(() => sealed.open(bad)).toThrow(ValidationError);
+			}
+		}
+	});
+
+	test("the file length follows the suite's tag", () => {
+		const f1 = new SealedIndexFile(cipher.withSuite("aes-256-ctr")).seal(
+			index,
+			"en",
+			nonce(2),
+		);
+		for (const [name, extra] of [
+			["aes-256-ctr-sha384", 16],
+			["aes-256-ctr-sha512", 32],
+		] as const) {
+			const f = new SealedIndexFile(cipher.withSuite(name)).seal(
+				index,
+				"en",
+				nonce(2),
+			);
+			expect(f.length).toBe(f1.length + extra);
+			// cut back to a 32-byte tag: refused as a wrong length
+			expect(() => sealed.open(f.subarray(0, f1.length))).toThrow(
+				"not a sealed index",
+			);
 		}
 	});
 
@@ -233,7 +316,7 @@ describe("SealedIndexFile", () => {
 				}),
 			),
 		).toThrow("unknown version 1");
-		for (const id of [0, 3, 255]) {
+		for (const id of [0, 5, 255]) {
 			expect(() =>
 				sealed.open(
 					withHeader((f) => {
@@ -241,6 +324,16 @@ describe("SealedIndexFile", () => {
 					}),
 				),
 			).toThrow(`unknown cipher suite ${id}`);
+		}
+		// Relabelling to a suite with a longer tag changes the expected length.
+		for (const id of [3, 4]) {
+			expect(() =>
+				sealed.open(
+					withHeader((f) => {
+						f[4] = id;
+					}),
+				),
+			).toThrow("length does not match the header");
 		}
 		// Relabelling the suite is caught by the tag (the header is covered).
 		expect(() =>

@@ -7,6 +7,7 @@ strokepack is a package format and verifier: it makes one release signed, encryp
 ## What strokepack does best
 
 - **Hybrid post-quantum signatures:** Ed25519 + ML-DSA-65, or ML-DSA-87, on packs, manifests and trust roots. Both must verify.
+- **CNSA 2.0 algorithms:** ML-DSA-87, SHA-384 or SHA-512, and AES-256. With ML-DSA-87 and SHA-512, every security property rests on a NIST security level 5 primitive.
 - **Encryption built in:** authenticated encryption of every pack, not an add-on.
 - **One small proof per device:** RFC 6962 Merkle manifests, so each device fetches only its own path.
 - **Rotation and delegation:** threshold-signed trust roots, roles limited to name prefixes, and root keys kept apart from signing keys.
@@ -84,7 +85,7 @@ Managed updates for IoT Hub devices. It handles package and image updates, group
 - **You need A/B partitions and bootloader fallback.** strokepack does not install to partitions. Use RAUC or SWUpdate on the device.
 - **Your industry expects Uptane or SUIT.** Follow the standard; strokepack does not implement either format.
 - **You need an independent audit now.** strokepack has not been audited. TUF has.
-- **You need CNSA 2.0 exactly.** strokepack offers ML-DSA-87, the level CNSA 2.0 specifies, but hashes with SHA-256 and has no FIPS 140-3 validated module.
+- **You need certified CNSA 2.0 today.** strokepack implements the CNSA 2.0 algorithms it uses (ML-DSA-87, SHA-384 or SHA-512, AES-256) and is CNSA 2.0 ready, but its modules are not FIPS 140-3 validated. To meet CNSA 2.0 requirements, run these algorithms in validated modules. It does not offer LMS or XMSS.
 - **You want keyless signing and a public log.** Use Sigstore.
 
 See the [use cases](use-cases.md) for where strokepack fits, and the [security model](../../docs/security.md) for its exact guarantees and limits.

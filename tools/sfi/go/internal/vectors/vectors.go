@@ -14,7 +14,10 @@ import (
 type Suite struct {
 	Name           string `json:"name"`
 	ID             uint8  `json:"id"`
+	Hash           string `json:"hash"`
+	TagBytes       int    `json:"tagBytes"`
 	EncKey         string `json:"encKey"`
+	MacKey         string `json:"macKey"`
 	KeystreamBytes string `json:"keystreamBytes"`
 	Keystream      string `json:"keystream"`
 	File           string `json:"file"`

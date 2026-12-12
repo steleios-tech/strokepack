@@ -32,7 +32,8 @@ gofmt -l .
 go test ./...
 ```
 
-The conformance tests read `docs/sfi/vectors.json` and cover both suites
-(sub-keys, raw keystream bytes, keystream trits, opening, every query's full
-ranking, every byte flip, unknown suites, version 1, wrong key), key-file
+The conformance tests read `docs/sfi/vectors.json` and cover all four
+suites (hash and tag length, sub-keys, raw keystream bytes, keystream trits,
+opening, every query's full ranking, every byte flip, relabelled suites,
+wrong tag lengths, unknown suites, version 1, wrong key), key-file
 parsing and validation edge cases behind a valid tag.

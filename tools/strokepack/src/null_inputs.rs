@@ -60,7 +60,7 @@ fn a_manifest_needs_entries() {
     let entry = Entry {
         name: "a".into(),
         release: 1,
-        hash: [1; 32],
+        hash: crate::hash::Hash::from_slice(&[1; 32]),
     };
     assert!(Manifest::build(0, 1_800_000_100, vec![entry.clone()]).is_err());
     assert!(Manifest::build(1, 0, vec![entry.clone()]).is_err());
@@ -70,7 +70,8 @@ fn a_manifest_needs_entries() {
     };
     assert!(Manifest::build(1, 1_800_000_100, vec![zero_release]).is_err());
     // An empty tree has no path and verifies nothing.
-    assert_eq!(merkle::verify_path(0, 0, [0; 32], &[]), None);
+    let zero = crate::hash::Hash::from_slice(&[0; 32]);
+    assert_eq!(merkle::verify_path(0, 0, zero, &[]), None);
     assert!(merkle::path(0, &[]).is_empty());
 }
 
@@ -125,6 +126,7 @@ fn an_unsigned_root_is_never_trusted() {
             keys: vec![1],
             prefixes: vec!["x/".into()],
         }],
+        hash: crate::hash::HashSuite::Sha256,
     };
     let unsigned = SignedRoot::new(root).unwrap();
     assert!(unsigned.signatures.is_empty());

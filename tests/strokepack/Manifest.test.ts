@@ -605,7 +605,7 @@ describe("manifestFromLog", () => {
 
 describe("manifestWrittenFromLog", () => {
 	const line = (o: object) =>
-		`${JSON.stringify({ msg: "manifest written", entries: 3, manifest_version: 4, expires: 1800000000, ...o })}\n`;
+		`${JSON.stringify({ msg: "manifest written", hash: "sha256", entries: 3, manifest_version: 4, expires: 1800000000, ...o })}\n`;
 	const merkle = {
 		manifest_form: "merkle",
 		merkle_root: "ab".repeat(32),
@@ -616,12 +616,14 @@ describe("manifestWrittenFromLog", () => {
 	test("reads list and Merkle reports", () => {
 		expect(manifestWrittenFromLog(line({}))).toEqual({
 			form: "list",
+			hash: "sha256",
 			entries: 3,
 			manifestVersion: 4,
 			expires: 1800000000,
 		});
 		expect(manifestWrittenFromLog(`noise\n${line(merkle)}`)).toEqual({
 			form: "merkle",
+			hash: "sha256",
 			entries: 3,
 			manifestVersion: 4,
 			expires: 1800000000,
@@ -629,6 +631,17 @@ describe("manifestWrittenFromLog", () => {
 			proofBytesMin: 13000,
 			proofBytesMax: 13100,
 		});
+		// the root's length follows the suite
+		for (const [hash, bytes] of [
+			["sha384", 48],
+			["sha512", 64],
+		] as const) {
+			const got = manifestWrittenFromLog(
+				line({ ...merkle, hash, merkle_root: "cd".repeat(bytes) }),
+			);
+			expect(got.hash).toBe(hash);
+			expect(got.merkleRoot).toBe("cd".repeat(bytes));
+		}
 	});
 
 	test("missing, wrong or unsafe values fail closed", () => {
@@ -641,6 +654,12 @@ describe("manifestWrittenFromLog", () => {
 			line({ ...merkle, merkle_root: "AB".repeat(32) }),
 			line({ ...merkle, merkle_root: "ab".repeat(31) }),
 			line({ ...merkle, merkle_root: undefined }),
+			line({ hash: undefined }),
+			line({ hash: "sha1" }),
+			line({ hash: "SHA384" }),
+			line({ ...merkle, hash: "sha384" }),
+			line({ ...merkle, hash: "sha512", merkle_root: "ab".repeat(48) }),
+			line({ ...merkle, merkle_root: "ab".repeat(48) }),
 			line({ ...merkle, proof_out_bytes_min: 0 }),
 			line({ ...merkle, proof_out_bytes_max: 1.5 }),
 			`${JSON.stringify({ msg: "unpacked", entries: 3, manifest_version: 4, expires: 1 })}\n`,

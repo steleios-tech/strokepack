@@ -1,8 +1,8 @@
 # SFI v2 reader for Java
 
 Reads Sealed Flat Index files (spec: `docs/sfi/README.md`) with the JDK only:
-`javax.crypto` for AES-256-CTR, ChaCha20 and HmacSHA256, HKDF-SHA256 written
-out per RFC 5869 (JDK 24's `javax.crypto.KDF` is still a preview API). No
+`javax.crypto` for AES-256-CTR, ChaCha20 and HmacSHA256/384/512, HKDF written
+out per RFC 5869 over the same HMACs (JDK 24's `javax.crypto.KDF` is still a preview API). No
 runtime dependencies; JUnit 5 is test scope only.
 
 ```java

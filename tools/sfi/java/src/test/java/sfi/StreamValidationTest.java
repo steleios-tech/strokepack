@@ -145,7 +145,7 @@ class StreamValidationTest {
         byte[] file = Vectors.file(suite.suiteName());
         int ctStart = 6 + 2 + 8 + 12;
         for (int value : new int[] {243, 250, 255}) {
-            for (int at : new int[] {ctStart, file.length - 33}) {
+            for (int at : new int[] {ctStart, file.length - suite.tagBytes() - 1}) {
                 byte[] bad = file.clone();
                 bad[at] = (byte) value;
                 assertDamaged(SfiException.Reason.BAD_PACKING, TestSealer.retag(bad, KEY));
@@ -158,7 +158,7 @@ class StreamValidationTest {
     void nonZeroPaddingIsRefused(CipherSuite suite) throws SfiException {
         // 359 trits: the last byte holds 4 trits and one padding trit.
         byte[] file = Vectors.file(suite.suiteName());
-        int last = file.length - 33;
+        int last = file.length - suite.tagBytes() - 1;
         int b = file[last] & 0xff;
         List<Integer> paddings = new ArrayList<>();
         if (b % 3 == 0) {

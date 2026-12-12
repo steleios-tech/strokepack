@@ -21,7 +21,8 @@ record Vectors(
         List<Query> queries,
         List<Plane> planes) {
 
-    record Suite(String name, int id, String encKey, String keystreamBytes, String keystream, byte[] file) {
+    record Suite(String name, int id, String hash, int tagBytes, String encKey, String macKey,
+            String keystreamBytes, String keystream, byte[] file) {
         @Override
         public String toString() {
             return name;
@@ -85,7 +86,8 @@ record Vectors(
         Map<String, Object> v = (Map<String, Object>) Json.parse(text);
         List<Suite> suites = ((List<Object>) v.get("suites")).stream().map(o -> {
             Map<String, Object> s = (Map<String, Object>) o;
-            return new Suite((String) s.get("name"), ((Long) s.get("id")).intValue(), (String) s.get("encKey"),
+            return new Suite((String) s.get("name"), ((Long) s.get("id")).intValue(), (String) s.get("hash"),
+                    ((Long) s.get("tagBytes")).intValue(), (String) s.get("encKey"), (String) s.get("macKey"),
                     (String) s.get("keystreamBytes"), (String) s.get("keystream"), hex((String) s.get("file")));
         }).toList();
         List<Query> queries = queries(v.get("queries"));

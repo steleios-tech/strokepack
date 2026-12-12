@@ -1,17 +1,20 @@
 //! Update manifests: one signature for a batch of packs.
 //!
 //! A hybrid signature is ~3.3 KB, which dwarfs a small (IoT-sized) pack. A
-//! manifest lists the SHA-256 of each pack in a batch, and only the manifest
+//! manifest lists the hash of each pack in a batch, and only the manifest
 //! is signed. A device verifies the manifest once, then accepts a pack only
 //! if its bytes hash to the entry listed under the name it is installing.
-//! Covered packs need no signature of their own, so each costs ~32 bytes of
-//! authentication instead of ~3.3 KB.
+//! Covered packs need no signature of their own, so each costs 32 to 64
+//! bytes of authentication instead of ~3.3 KB.
 //!
 //! ```text
-//! bytes = "SPM" | version 1 | flags | manifest version u64 BE
+//! bytes = "SPM" | version | flags | manifest version u64 BE
 //!       | expires u64 BE (Unix seconds, UTC) | count u16 BE
 //!       | count x entry | signature
-//! entry = name length u8 | name | release u64 BE | SHA-256 of the pack 32
+//! entry = name length u8 | name | release u64 BE | hash of the pack
+//! version: the hash suite (see `hash`): 1 = SHA-256 (32-byte hashes),
+//!          2 = SHA-384 (48), 3 = SHA-512 (64). It is the suite of every
+//!          pack listed: one manifest never mixes suites.
 //! flags: bit 0 = hybrid signature (Ed25519 64 + ML-DSA-65 3309 bytes);
 //!        without it, Ed25519 only. bit 1 (with bit 0) = the ML-DSA half
 //!        is ML-DSA-87 (4627 bytes). Other bits must be 0.
@@ -30,6 +33,7 @@
 //! follow the last entry. A device additionally refuses:
 //!  - a manifest whose signature scheme differs from its hybrid verify
 //!    key's (no downgrade; see `signing`);
+//!  - a manifest whose hash suite is below its minimum (`Policy`);
 //!  - a manifest older than its minimum manifest version (rollback);
 //!  - an expired manifest, or any manifest when its clock is not set
 //!    (freeze attack); the clock is injected (`Clock`) so tests can move it;
@@ -38,14 +42,13 @@
 //!    whose release is below its minimum release (rollback).
 
 use crate::error::PackError;
+use crate::hash::{Hash, HashSuite, MAX_HASH_BYTES};
 use crate::pack::Packer;
 use crate::signing::{Purpose, Scheme, SignKey, VerifyKey};
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAGIC: &[u8; 3] = b"SPM";
-const VERSION: u8 = 1;
 pub(crate) const HYBRID: u8 = 0b1;
 /// With HYBRID: the ML-DSA half is ML-DSA-87.
 pub(crate) const ML_DSA_87: u8 = 0b10;
@@ -67,18 +70,21 @@ pub(crate) fn scheme_of_flags(flags: u8) -> Result<Scheme, PackError> {
         .find(|&s| scheme_flags(s) == flags)
         .ok_or_else(|| PackError::Format("unknown manifest flags".into()))
 }
-pub const HASH_BYTES: usize = 32;
 /// Most packs one manifest may list.
 pub const MAX_ENTRIES: usize = 1024;
 /// Longest pack name, in bytes.
 pub const MAX_NAME_BYTES: usize = 64;
 /// magic 3 + version 1 + flags 1 + manifest version 8 + expires 8 + count 2.
 const HEADER_BYTES: usize = 23;
-/// name length 1 + release 8 + hash 32 (plus the name itself).
-pub(crate) const ENTRY_FIXED_BYTES: usize = 1 + 8 + HASH_BYTES;
-/// Largest manifest accepted, signature included (~108 KiB).
+/// name length 1 + release 8 + hash (plus the name itself).
+pub(crate) fn entry_fixed_bytes(suite: HashSuite) -> usize {
+    1 + 8 + suite.bytes()
+}
+/// The largest `entry_fixed_bytes`, for size caps.
+pub(crate) const MAX_ENTRY_FIXED_BYTES: usize = 1 + 8 + MAX_HASH_BYTES;
+/// Largest manifest accepted, signature included (~140 KiB).
 pub const MAX_MANIFEST_BYTES: usize = HEADER_BYTES
-    + MAX_ENTRIES * (ENTRY_FIXED_BYTES + MAX_NAME_BYTES)
+    + MAX_ENTRIES * (MAX_ENTRY_FIXED_BYTES + MAX_NAME_BYTES)
     + crate::signing::MAX_SIG_BYTES;
 /// Longest lifetime a manifest may have: a captured manifest can be
 /// replayed (frozen) for at most this long. The build server won't sign a
@@ -121,12 +127,10 @@ fn plausible(now: u64) -> Result<u64, PackError> {
     Ok(now)
 }
 
-/// SHA-256 of a pack's decoded bytes: what a manifest entry lists.
-pub fn pack_hash(pack: &[u8]) -> [u8; HASH_BYTES] {
-    let digest = Sha256::digest(pack);
-    let mut out = [0u8; HASH_BYTES];
-    out.copy_from_slice(&digest);
-    out
+/// The hash of a pack's decoded bytes under `suite`: what a manifest entry
+/// lists.
+pub fn pack_hash(suite: HashSuite, pack: &[u8]) -> Hash {
+    suite.digest(pack)
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -160,26 +164,27 @@ pub fn validate_name(name: &[u8]) -> Result<&str, PackError> {
 pub struct Entry {
     pub name: String,
     pub release: u64,
-    pub hash: [u8; HASH_BYTES],
+    /// The pack's hash, under the pack's own suite.
+    pub hash: Hash,
 }
 
 impl Entry {
-    /// `name length u8 | name | release u64 BE | hash 32`, as in a manifest
+    /// `name length u8 | name | release u64 BE | hash`, as in a manifest
     /// and as hashed into a Merkle leaf.
     pub fn encode_into(&self, out: &mut Vec<u8>) {
         out.push(self.name.len() as u8);
         out.extend_from_slice(self.name.as_bytes());
         out.extend_from_slice(&self.release.to_be_bytes());
-        out.extend_from_slice(&self.hash);
+        out.extend_from_slice(self.hash.as_bytes());
     }
 
-    /// The entry for a pack (decoded bytes): its hash, and the release in
-    /// its header, which must be set (pack it with --release).
+    /// The entry for a pack (decoded bytes): its hash under the pack's own
+    /// suite, and the release in its header, which must be set (pack it
+    /// with --release).
     pub fn for_pack(name: &str, pack: &[u8]) -> Result<Entry, PackError> {
         validate_name(name.as_bytes())?;
-        if !Packer::is_pack(pack) {
-            return Err(PackError::Format(format!("{name}: not a stroke pack")));
-        }
+        let suite = Packer::suite_of(pack)
+            .ok_or_else(|| PackError::Format(format!("{name}: not a stroke pack")))?;
         let release = Packer::release_of(pack);
         if release == 0 {
             return Err(PackError::Format(format!(
@@ -189,7 +194,7 @@ impl Entry {
         Ok(Entry {
             name: name.to_string(),
             release,
-            hash: pack_hash(pack),
+            hash: pack_hash(suite, pack),
         })
     }
 }
@@ -216,9 +221,19 @@ pub(crate) fn validate(version: u64, expires: u64, entries: &[Entry]) -> Result<
             "a manifest lists 1 to {MAX_ENTRIES} packs"
         )));
     }
+    let suite = entries[0].hash.suite();
     let mut hashes = HashSet::with_capacity(entries.len());
     for (i, e) in entries.iter().enumerate() {
         validate_name(e.name.as_bytes())?;
+        if e.hash.suite() != suite {
+            return Err(PackError::Format(format!(
+                "{}: packed with {}, but the manifest's first pack with {} \
+                 (one manifest lists packs of one hash suite)",
+                e.name,
+                e.hash.suite().name(),
+                suite.name()
+            )));
+        }
         if e.release == 0 {
             return Err(PackError::Format(format!("{}: release 0", e.name)));
         }
@@ -249,13 +264,18 @@ impl Manifest {
         })
     }
 
+    /// The hash suite of every pack listed (a manifest lists at least one).
+    pub fn suite(&self) -> HashSuite {
+        self.entries[0].hash.suite()
+    }
+
     /// The signed part: header and entries.
     fn body(&self, scheme: Scheme) -> Vec<u8> {
         let mut out = Vec::with_capacity(
-            HEADER_BYTES + self.entries.len() * (ENTRY_FIXED_BYTES + MAX_NAME_BYTES),
+            HEADER_BYTES + self.entries.len() * (entry_fixed_bytes(self.suite()) + MAX_NAME_BYTES),
         );
         out.extend_from_slice(MAGIC);
-        out.push(VERSION);
+        out.push(self.suite().version());
         out.push(scheme_flags(scheme));
         out.extend_from_slice(&self.version.to_be_bytes());
         out.extend_from_slice(&self.expires.to_be_bytes());
@@ -287,6 +307,8 @@ impl Manifest {
 pub struct Policy {
     /// Refuse manifests with a lower version (rollback); 0 = no minimum.
     pub min_version: u64,
+    /// Refuse manifests (and so the packs they cover) of a weaker suite.
+    pub min_suite: HashSuite,
 }
 
 /// A manifest whose signature, structure, expiry and version all passed.
@@ -326,12 +348,13 @@ impl<'a> Reader<'a> {
         Ok(u64::from_be_bytes(self.take(8)?.try_into().expect("8")))
     }
 
-    /// One entry (name checked; release and order are checked by `validate`).
-    pub(crate) fn entry(&mut self) -> Result<Entry, PackError> {
+    /// One entry with a `suite` hash (name checked; release and order are
+    /// checked by `validate`).
+    pub(crate) fn entry(&mut self, suite: HashSuite) -> Result<Entry, PackError> {
         let len = self.u8()? as usize;
         let name = validate_name(self.take(len)?)?.to_string();
         let release = self.u64()?;
-        let hash: [u8; HASH_BYTES] = self.take(HASH_BYTES)?.try_into().expect("32");
+        let hash = Hash::from_slice(self.take(suite.bytes())?);
         Ok(Entry {
             name,
             release,
@@ -341,8 +364,8 @@ impl<'a> Reader<'a> {
 }
 
 /// Parses the signed part (header + entries) strictly: exactly `count`
-/// entries and not one byte more.
-fn parse_body(message: &[u8]) -> Result<Manifest, PackError> {
+/// entries with `suite` hashes and not one byte more.
+fn parse_body(message: &[u8], suite: HashSuite) -> Result<Manifest, PackError> {
     let mut r = Reader {
         bytes: message,
         at: 5, // past magic, version and flags (checked by `verify`)
@@ -357,7 +380,7 @@ fn parse_body(message: &[u8]) -> Result<Manifest, PackError> {
     }
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
-        entries.push(r.entry()?);
+        entries.push(r.entry(suite)?);
     }
     if r.at != message.len() {
         return Err(PackError::Format(
@@ -373,6 +396,7 @@ fn parse_body(message: &[u8]) -> Result<Manifest, PackError> {
 }
 
 /// Checks a manifest (decoded bytes) the way a device must: size, header,
+/// hash suite (below the policy's minimum: refused before any other work),
 /// signature (no downgrade: a hybrid key refuses an Ed25519-only manifest),
 /// strict structure, expiry against `clock`, then the minimum version.
 pub fn verify(
@@ -387,12 +411,10 @@ pub fn verify(
     if bytes.len() < HEADER_BYTES || &bytes[..3] != MAGIC {
         return Err(PackError::Format("not a strokepack manifest".into()));
     }
-    if bytes[3] != VERSION {
-        return Err(PackError::Format(format!(
-            "unknown manifest format version {}",
-            bytes[3]
-        )));
-    }
+    let suite = HashSuite::of_version(bytes[3]).ok_or_else(|| {
+        PackError::Format(format!("unknown manifest format version {}", bytes[3]))
+    })?;
+    suite.at_least(policy.min_suite, "manifest")?;
     let scheme = scheme_of_flags(bytes[4])?;
     let sig_bytes = scheme.signature_bytes();
     if bytes.len() < HEADER_BYTES + sig_bytes {
@@ -401,7 +423,7 @@ pub fn verify(
     // Signature first: nothing unsigned is interpreted beyond the header.
     let (message, signature) = bytes.split_at(bytes.len() - sig_bytes);
     key.verify_for(message, signature, scheme, Purpose::Manifest)?;
-    let manifest = parse_body(message)?;
+    let manifest = parse_body(message, suite)?;
     check_policy(&manifest, policy, clock)?;
     Ok(Verified { manifest, scheme })
 }
@@ -413,6 +435,7 @@ pub(crate) fn check_policy(
     policy: Policy,
     clock: &dyn Clock,
 ) -> Result<(), PackError> {
+    manifest.suite().at_least(policy.min_suite, "manifest")?;
     let now = plausible(clock.now_unix()?)?;
     if now >= manifest.expires {
         return Err(PackError::Expired(format!(
@@ -449,7 +472,16 @@ impl Verified {
         let entry = self.manifest.entry(name).ok_or_else(|| {
             PackError::Signature(format!("the manifest lists no pack named {name}"))
         })?;
-        if pack_hash(pack) != entry.hash {
+        // The pack must be of the manifest's suite (implied by the hash,
+        // which covers the pack's version byte; checked first for a clear
+        // message), then hash to the entry.
+        if Packer::suite_of(pack) != Some(entry.hash.suite()) {
+            return Err(PackError::Signature(format!(
+                "pack {name} is not of the manifest's hash suite ({})",
+                entry.hash.suite().name()
+            )));
+        }
+        if pack_hash(entry.hash.suite(), pack) != entry.hash {
             return Err(PackError::Signature(format!(
                 "pack does not match the manifest entry for {name}"
             )));
@@ -492,10 +524,28 @@ mod tests {
 
     /// A minimal pack header with a release, then some payload.
     fn pack(release: u64, payload: &[u8]) -> Vec<u8> {
-        let mut p = b"SPK\x01\x10".to_vec(); // RELEASED
+        suite_pack(HashSuite::Sha256, release, payload)
+    }
+
+    /// The same, as a pack of `suite` (its version byte).
+    fn suite_pack(suite: HashSuite, release: u64, payload: &[u8]) -> Vec<u8> {
+        let mut p = vec![b'S', b'P', b'K', suite.version(), 0x10]; // RELEASED
         p.extend_from_slice(&release.to_be_bytes());
         p.extend_from_slice(payload);
         p
+    }
+
+    fn suite_manifest(suite: HashSuite) -> (Manifest, Vec<u8>) {
+        let a = suite_pack(suite, 4, b"cfg");
+        let m = Manifest::build(2, NOW + 60, vec![Entry::for_pack("a", &a).unwrap()]).unwrap();
+        (m, a)
+    }
+
+    fn with_min(min: HashSuite) -> Policy {
+        Policy {
+            min_suite: min,
+            ..Policy::default()
+        }
     }
 
     fn sample() -> (Manifest, Vec<u8>, Vec<u8>) {
@@ -534,7 +584,10 @@ mod tests {
             let names: usize = m.entries.iter().map(|e| e.name.len()).sum();
             assert_eq!(
                 bytes.len(),
-                HEADER_BYTES + 2 * ENTRY_FIXED_BYTES + names + s.signature_bytes()
+                HEADER_BYTES
+                    + 2 * entry_fixed_bytes(HashSuite::Sha256)
+                    + names
+                    + s.signature_bytes()
             );
             assert_eq!(&bytes[..5], &[b'S', b'P', b'M', 1, scheme_flags(s)]);
             let got = ok(&bytes, &v).unwrap();
@@ -677,7 +730,13 @@ mod tests {
     fn older_manifest_version_refused() {
         let (k, v) = keys(Scheme::Hybrid);
         let bytes = sample().0.to_signed_bytes(&k).unwrap(); // version 5
-        let min = |n| verify(&bytes, &v, Policy { min_version: n }, &Fixed(NOW));
+        let min = |n| {
+            let policy = Policy {
+                min_version: n,
+                ..Policy::default()
+            };
+            verify(&bytes, &v, policy, &Fixed(NOW))
+        };
         assert!(min(0).is_ok());
         assert!(min(5).is_ok());
         assert!(matches!(min(6), Err(PackError::Rollback(_))));
@@ -758,7 +817,7 @@ mod tests {
         let good = Manifest::build(1, NOW + 9, vec![e("x", &a), e("y", &b)]).unwrap();
         let body = good.body(Scheme::Hybrid);
         assert!(ok(&sign_raw(&k, &body), &v).is_ok(), "control");
-        let first = 23..23 + ENTRY_FIXED_BYTES + 1;
+        let first = 23..23 + entry_fixed_bytes(HashSuite::Sha256) + 1;
         let second = first.end..body.len();
         let mut dup = body[..23].to_vec();
         dup.extend_from_slice(&body[first.clone()]);
@@ -838,12 +897,104 @@ mod tests {
     }
 
     #[test]
-    fn hash_is_sha256() {
+    fn hash_is_the_suites() {
         // FIPS 180-2 test vector.
         assert_eq!(
-            hex(&pack_hash(b"abc")),
+            hex(pack_hash(HashSuite::Sha256, b"abc").as_bytes()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+        for suite in HashSuite::ALL {
+            assert_eq!(pack_hash(suite, b"abc"), suite.digest(b"abc"));
+        }
+    }
+
+    #[test]
+    fn every_suite_round_trips_with_its_own_layout() {
+        let (k, v) = keys(Scheme::Hybrid87);
+        for suite in HashSuite::ALL {
+            let (m, a) = suite_manifest(suite);
+            assert_eq!(m.suite(), suite);
+            assert_eq!(m.entries[0].hash.as_bytes().len(), suite.bytes());
+            let bytes = m.to_signed_bytes(&k).unwrap();
+            assert_eq!(bytes[3], suite.version());
+            assert_eq!(
+                bytes.len(),
+                HEADER_BYTES + entry_fixed_bytes(suite) + 1 + Scheme::Hybrid87.signature_bytes()
+            );
+            let got = verify(&bytes, &v, with_min(suite), &Fixed(NOW)).unwrap();
+            assert_eq!(got.manifest, m);
+            assert!(got.authorize("a", &a, 0).is_ok());
+        }
+    }
+
+    #[test]
+    fn one_manifest_never_mixes_suites() {
+        for x in HashSuite::ALL {
+            for y in HashSuite::ALL.into_iter().filter(|&y| y != x) {
+                let r = Manifest::build(
+                    1,
+                    NOW + 60,
+                    vec![
+                        Entry::for_pack("a", &suite_pack(x, 1, b"1")).unwrap(),
+                        Entry::for_pack("b", &suite_pack(y, 1, b"2")).unwrap(),
+                    ],
+                );
+                let e = r.unwrap_err().to_string();
+                assert!(e.contains("one hash suite"), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_minimum_suite_refuses_weaker_manifests_before_the_signature() {
+        let (k, v) = keys(Scheme::Hybrid);
+        for made in HashSuite::ALL {
+            let mut bytes = suite_manifest(made).0.to_signed_bytes(&k).unwrap();
+            for min in HashSuite::ALL {
+                let r = verify(&bytes, &v, with_min(min), &Fixed(NOW));
+                assert_eq!(r.is_ok(), made >= min, "{made:?} vs {min:?}");
+            }
+            // weaker than the minimum: refused even with a broken signature
+            let last = bytes.len() - 1;
+            bytes[last] ^= 1;
+            if made < HashSuite::Sha512 {
+                let e = verify(&bytes, &v, with_min(HashSuite::Sha512), &Fixed(NOW))
+                    .unwrap_err()
+                    .to_string();
+                assert!(e.contains("manifest uses"), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_version_byte_is_signed() {
+        let (k, v) = keys(Scheme::Hybrid);
+        for made in HashSuite::ALL {
+            let bytes = suite_manifest(made).0.to_signed_bytes(&k).unwrap();
+            for to in [0u8, 1, 2, 3, 4, 255] {
+                if to == made.version() {
+                    continue;
+                }
+                let mut b = bytes.clone();
+                b[3] = to;
+                assert!(ok(&b, &v).is_err(), "{made:?} relabelled {to}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pack_of_another_suite_is_refused_even_with_equal_contents() {
+        let (k, v) = keys(Scheme::Hybrid);
+        let (m, a) = suite_manifest(HashSuite::Sha384);
+        let bytes = m.to_signed_bytes(&k).unwrap();
+        let got = verify(&bytes, &v, Policy::default(), &Fixed(NOW)).unwrap();
+        for other in [HashSuite::Sha256, HashSuite::Sha512] {
+            let mut p = a.clone();
+            p[3] = other.version();
+            let e = got.authorize("a", &p, 0).unwrap_err().to_string();
+            assert!(e.contains("hash suite"), "{e}");
+        }
+        assert!(got.authorize("a", &a, 0).is_ok());
     }
 
     #[test]

@@ -182,6 +182,8 @@ export const SEO: SeoConfig = {
 		"post-quantum signatures",
 		"ML-DSA-65",
 		"ML-DSA-87",
+		"CNSA 2.0",
+		"SHA-384",
 		"Ed25519",
 		"AES-256-GCM",
 		"rollback protection",

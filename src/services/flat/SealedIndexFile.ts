@@ -4,7 +4,7 @@ import { MAX_WORD_LENGTH } from "../WordEmbeddingService.ts";
 import { type SuiteName, suiteById } from "./CipherSuites.ts";
 import { FlatWordIndex, MAX_INDEX_WORDS } from "./FlatWordIndex.ts";
 import { MAX_ALPHABET, PlaneAlphabet } from "./PlaneAlphabet.ts";
-import { NONCE_BYTES, SurfaceCipher, TAG_BYTES } from "./SurfaceCipher.ts";
+import { NONCE_BYTES, SurfaceCipher } from "./SurfaceCipher.ts";
 import {
 	packedBytes,
 	packTrits,
@@ -18,7 +18,8 @@ import {
  *
  *   "SFI" | version 2 | cipher suite (1) | lang length (1) | lang (2-3 ASCII)
  *   | words u32 BE | trits u32 BE | nonce (12)
- *   | ciphertext: `trits` strokes packed 5 per byte | tag: HMAC-SHA256 (32)
+ *   | ciphertext: `trits` strokes packed 5 per byte
+ *   | tag: HMAC of the suite (SHA-256 32, SHA-384 48 or SHA-512 64 bytes)
  *
  * Plain stroke stream (every field is strokes, all of it encrypted):
  *   alphabet size - 1 (5 trits) | each alphabet code point (13 trits)
@@ -102,11 +103,11 @@ export class SealedIndexFile {
 	} {
 		const h = parseHeader(file);
 		const cipher = this.cipher.withSuite(h.suite);
-		const body = file.subarray(0, file.length - TAG_BYTES);
-		if (!cipher.verify(body, file.subarray(file.length - TAG_BYTES))) {
+		const body = file.subarray(0, file.length - h.tagBytes);
+		if (!cipher.verify(body, file.subarray(file.length - h.tagBytes))) {
 			throw new ValidationError(DAMAGED);
 		}
-		const ct = file.subarray(h.headerBytes, file.length - TAG_BYTES);
+		const ct = file.subarray(h.headerBytes, file.length - h.tagBytes);
 		const plain = cipher.decrypt(unpackTrits(ct, h.trits), h.nonce);
 		return {
 			index: indexOf(plain, h.words),
@@ -118,7 +119,7 @@ export class SealedIndexFile {
 	/** The first `count` ciphertext strokes, e.g. to show what is stored. */
 	static surface(file: Uint8Array, count: number): Uint8Array {
 		const h = parseHeader(file);
-		const ct = file.subarray(h.headerBytes, file.length - TAG_BYTES);
+		const ct = file.subarray(h.headerBytes, file.length - h.tagBytes);
 		return unpackTrits(ct, h.trits).subarray(0, Math.min(count, h.trits));
 	}
 }
@@ -195,14 +196,17 @@ function parseHeader(file: Uint8Array) {
 	if (MAGIC.some((b, i) => file[i] !== b)) bad("wrong magic");
 	if (file[3] !== VERSION) bad(`unknown version ${file[3]}`);
 	let suite: SuiteName = "chacha20";
+	let tagBytes = 0;
 	try {
-		suite = suiteById(file[4] as number).name;
+		const s = suiteById(file[4] as number);
+		suite = s.name;
+		tagBytes = s.tagBytes;
 	} catch {
 		bad(`unknown cipher suite ${file[4]}`);
 	}
 	const langLen = file[5] as number;
 	const headerBytes = FIXED + langLen + 8 + NONCE_BYTES;
-	if (file.length < headerBytes + TAG_BYTES) bad("too short");
+	if (file.length < headerBytes + tagBytes) bad("too short");
 	const language = new TextDecoder().decode(
 		file.subarray(FIXED, FIXED + langLen),
 	);
@@ -213,11 +217,11 @@ function parseHeader(file: Uint8Array) {
 	const trits = v.getUint32(at + 4);
 	if (words < 1 || words > MAX_INDEX_WORDS) bad("bad word count");
 	if (trits > MAX_TRITS) bad("stroke stream too long");
-	if (file.length !== headerBytes + packedBytes(trits) + TAG_BYTES) {
+	if (file.length !== headerBytes + packedBytes(trits) + tagBytes) {
 		bad("length does not match the header");
 	}
 	const nonce = file.slice(at + 8, at + 8 + NONCE_BYTES);
-	return { suite, language, words, trits, nonce, headerBytes };
+	return { suite, tagBytes, language, words, trits, nonce, headerBytes };
 }
 
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array {

@@ -64,7 +64,7 @@ func Open(data, key []byte) (*File, error) {
 		return nil, header("bad language")
 	}
 	hdr := fixed + langLen + 8 + surface.NonceBytes
-	if len(data) < hdr+surface.TagBytes {
+	if len(data) < hdr+suite.TagBytes {
 		return nil, header("too short")
 	}
 	lang := data[fixed : fixed+langLen]
@@ -82,7 +82,7 @@ func Open(data, key []byte) (*File, error) {
 	if uint64(count) > MaxTrits {
 		return nil, header("stroke stream too long")
 	}
-	if uint64(len(data)) != uint64(hdr)+trits.PackedLen(uint64(count))+surface.TagBytes {
+	if uint64(len(data)) != uint64(hdr)+trits.PackedLen(uint64(count))+uint64(suite.TagBytes) {
 		return nil, header("length does not match the header")
 	}
 	nonce := data[at+8 : at+8+surface.NonceBytes]
@@ -91,7 +91,7 @@ func Open(data, key []byte) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, tag := data[:len(data)-surface.TagBytes], data[len(data)-surface.TagBytes:]
+	body, tag := data[:len(data)-suite.TagBytes], data[len(data)-suite.TagBytes:]
 	if !c.Verify(body, tag) {
 		return nil, damaged("tag mismatch")
 	}

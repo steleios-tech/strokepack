@@ -56,7 +56,7 @@ export type IotIcon = "signal" | "offline" | "shield" | "clock";
 export const STRENGTHS: Strength[] = [
 	{
 		title: "Post-quantum signatures, today",
-		body: "Every pack and manifest can carry a hybrid Ed25519 + ML-DSA signature, at ML-DSA-65 or the stronger ML-DSA-87. Both halves must verify, so a flaw in either algorithm alone does not break you.",
+		body: "Every pack and manifest can carry a hybrid Ed25519 + ML-DSA signature, at ML-DSA-65 or the stronger ML-DSA-87. Both halves must verify, so a flaw in either algorithm alone does not break you. Hashes can be SHA-384 or SHA-512: with ML-DSA-87 and SHA-512, every security property rests on a NIST level 5 primitive.",
 		evidence:
 			"Checked against 140 official NIST ACVP test vectors for both levels, plus malformed-signature edge cases.",
 		link: "docs/security.html",
@@ -178,7 +178,7 @@ export const LIMITS: string[] = [
 	"No independent security audit yet. The ML-DSA library it uses (RustCrypto ml-dsa 0.1.3) is not audited either; the hybrid rule means Ed25519 must also verify.",
 	"No fleet server, dashboard or A/B installer. strokepack secures the package; pair it with your device agent.",
 	"No transparency log. Pair it with Sigstore Rekor if you need a public record.",
-	"Not CNSA 2.0 compliant: ML-DSA-87 is available, but hashing is SHA-256 and there is no FIPS 140-3 validated module.",
+	"CNSA 2.0 ready, not certified: it implements ML-DSA-87, SHA-384 or SHA-512 and AES-256, but its modules are not FIPS 140-3 validated. To meet CNSA 2.0 requirements, run these algorithms in validated modules.",
 	"The Lean proofs cover the rules and formats, not the compiled Rust code; signatures are assumed secure in the proofs.",
 	"One manifest version is shared by all roles on a device, so a stolen role key can block that device's later manifests until its state is reset.",
 ];

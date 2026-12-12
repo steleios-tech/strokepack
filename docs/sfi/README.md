@@ -2,8 +2,9 @@
 
 An SFI file holds a word list flattened onto one language plane of the
 sphere, encrypted so that the ciphertext is still a stroke stream. Any
-language can read and write it with standard primitives: SHA-256, HMAC,
-HKDF and one stream cipher, ChaCha20 or AES-256-CTR (§5). `vectors.json` in
+language can read and write it with standard primitives: SHA-256,
+SHA-384 or SHA-512, HMAC, HKDF and one stream cipher, ChaCha20 or
+AES-256-CTR (§5). `vectors.json` in
 this folder holds conformance vectors for every cipher suite, including
 small indexes on the Georgian, Burmese, Persian and Tibetan planes
 (`planes`: combining marks and right-to-left text); an implementation is
@@ -35,16 +36,19 @@ reference reader (TypeScript, Python, Go, Rust, Java, PHP) agrees on those.
 | ---------- | --------------- | ------------------------------------------ |
 | magic      | 3               | `53 46 49` ("SFI")                         |
 | version    | 1               | `02`                                       |
-| suite      | 1               | cipher suite id (§5): `01` or `02`         |
+| suite      | 1               | cipher suite id (§5): `01` – `04`          |
 | langLen    | 1               | 2 or 3                                     |
 | lang       | langLen         | ASCII `[a-z]{2,3}`                         |
 | words      | 4               | number of words, 1 – 5,000,000             |
 | trits      | 4               | length of the stroke stream                |
 | nonce      | 12              | random, never reused with the same key     |
 | ciphertext | ceil(trits / 5) | encrypted stroke stream, packed (§4)       |
-| tag        | 32              | HMAC-SHA256 (§5) over every byte before it |
+| tag        | tagBytes        | HMAC (§5) over every byte before it        |
 
-The file length must equal `6 + langLen + 8 + 12 + ceil(trits/5) + 32`.
+`tagBytes` is set by the suite: 32 for `01` and `02`, 48 for `03`, 64 for
+`04`. The file length must equal
+`6 + langLen + 8 + 12 + ceil(trits/5) + tagBytes`. A reader looks up the
+suite before it checks the length, and refuses an unknown suite id.
 Version 1 files (no suite byte) are not read.
 
 ## 3. Plain stroke stream
@@ -70,29 +74,47 @@ reject any byte ≥ 243 and any non-zero padding trit.
   strokepack key files.)
 - **Cipher suites:**
 
-  | id   | name          | keystream bytes                                                                                                                          |
-  | ---- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-  | `01` | `aes-256-ctr` | AES-256-CTR, initial counter block `nonce ‖ 00 00 00 00`, the whole 128-bit block incremented big-endian (a file never needs 2³² blocks) |
-  | `02` | `chacha20`    | ChaCha20, RFC 8439 §2.4: 96-bit `nonce`, 32-bit block counter starting at **0** (not 1); stop at 2³² blocks                              |
+  | id   | name                 | keystream | hash    | tagBytes | MAC label                |
+  | ---- | -------------------- | --------- | ------- | -------- | ------------------------ |
+  | `01` | `aes-256-ctr`        | AES       | SHA-256 | 32       | `mac`                    |
+  | `02` | `chacha20`           | ChaCha20  | SHA-256 | 32       | `mac`                    |
+  | `03` | `aes-256-ctr-sha384` | AES       | SHA-384 | 48       | `mac/aes-256-ctr-sha384` |
+  | `04` | `aes-256-ctr-sha512` | AES       | SHA-512 | 64       | `mac/aes-256-ctr-sha512` |
+
+  - **AES:** AES-256-CTR, initial counter block `nonce ‖ 00 00 00 00`, the
+    whole 128-bit block incremented big-endian (a file never needs 2³²
+    blocks).
+  - **ChaCha20:** RFC 8439 §2.4: 96-bit `nonce`, 32-bit block counter
+    starting at **0** (not 1); stop at 2³² blocks.
 
   ChaCha20 is the default for writers: it is fast and constant-time in
   plain software, so it suits IoT devices and phones without AES hardware.
-  AES-256-CTR is the faster choice on CPUs with AES instructions. A reader
+  AES-256-CTR is the faster choice on CPUs with AES instructions. Suites
+  `03` and `04` use the same AES-256-CTR keystream with SHA-384 or SHA-512
+  for HKDF and HMAC, for deployments that require them (for example CNSA
+  2.0, which names AES-256 and SHA-384). A reader
   must support every suite it may be given and refuse unknown ids. Ids are
   never reused; a new suite gets a new id and new vectors.
-- **Sub-keys:** HKDF-SHA256 with an empty salt and 32-byte output:
-  - `encKey = HKDF(K, info = "lang-sphere/surface-cipher/v2/enc/<suite name>")`
-  - `macKey = HKDF(K, info = "lang-sphere/surface-cipher/v2/mac")`
+- **Sub-keys:** HKDF with the suite's hash and an empty salt:
+  - `encKey = HKDF(K, info = "lang-sphere/surface-cipher/v2/enc/<suite name>")`,
+    32 bytes
+  - `macKey = HKDF(K, info = "lang-sphere/surface-cipher/v2/<MAC label>")`,
+    `tagBytes` bytes
+
+  Suites `01` and `02` share one MAC key; `03` and `04` each have their
+  own, so no key is ever used with two hash functions.
 - **Keystream trits:** the suite's keystream with `encKey` and the file's
   nonce (the encryption of zero bytes). Read the output bytes in order;
   skip every byte ≥ 243; each remaining byte gives 5 trits (§4 order). Stop
-  after `trits` keystream trits. `vectors.json` lists, per suite, `encKey`,
-  the first 32 keystream bytes and the first 40 keystream trits.
+  after `trits` keystream trits. `vectors.json` lists, per suite, its
+  `hash`, `tagBytes`, `encKey`, `macKey`, the first 32 keystream bytes and
+  the first 40 keystream trits.
 - **Encrypt:** `c[i] = (p[i] + k[i]) mod 3`. **Decrypt:**
   `p[i] = (c[i] − k[i]) mod 3`. The ciphertext is a stroke stream of the
   same length, packed as in §4.
-- **Tag:** `HMAC-SHA256(macKey, header ‖ ciphertext)`. The header
-  includes the suite id, so a file cannot be relabelled to another suite.
+- **Tag:** `HMAC-<hash>(macKey, header ‖ ciphertext)`, the full
+  `tagBytes` (never truncated). The header includes the suite id, so a file
+  cannot be relabelled to another suite.
 
 Readers must check the header bounds first, then verify the tag in
 constant time **before decrypting**, then validate the decrypted stream in
@@ -126,12 +148,16 @@ vectors in `formal/Formal/Proofs.lean` (`rank_correct`).
 ## 7. Security notes
 
 - Secrecy and integrity come from the stream cipher (ChaCha20 or
-  AES-256-CTR) and HMAC-SHA256 only. The stroke geometry gives no secrecy
+  AES-256-CTR) and HMAC (SHA-256, SHA-384 or SHA-512) only. The stroke geometry gives no secrecy
   (`formal/Twists.lean`, `key_recovered`).
 - Each suite derives its own encryption key, so one master key never feeds
   two ciphers.
 - Symmetric primitives at these sizes are considered safe against known
   quantum attacks (Grover's algorithm leaves about 128-bit strength).
+  Suite `04` (AES-256, SHA-512) matches NIST security level 5 for every
+  primitive; the master key is 256 bits in every suite.
+- Readers built before suites `03` and `04` refuse those files as unknown
+  suites; they never read them with the wrong hash.
 - Never reuse a nonce with the same key. Visible to anyone without the
   key: the cipher suite, the language code, the word count and the stream
   length.

@@ -2,8 +2,9 @@
 
 Opens an SFI file in memory (verify the tag, then decrypt) and searches it
 with the exact integer ranking. Needs the `cryptography` package for
-ChaCha20, AES-256-CTR and HKDF; HMAC and SHA-256 come from the standard
-library. The cipher suite is read from the file header.
+ChaCha20, AES-256-CTR and HKDF; HMAC and SHA-256/384/512 come from the
+standard library. The cipher suite is read from the file header; it sets
+the keystream, the hash (HKDF and HMAC) and the tag length.
 """
 
 from __future__ import annotations
@@ -13,17 +14,17 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from functools import cmp_to_key
-from hashlib import sha256
+import hashlib
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.hashes import SHA256
+from cryptography.hazmat.primitives.hashes import SHA256, SHA384, SHA512, HashAlgorithm
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 MAGIC = b"SFI"
 VERSION = 2
 KDF_LABEL = "lang-sphere/surface-cipher/v2"
 NONCE_BYTES = 12
-TAG_BYTES = 32
+MAX_TAG_BYTES = 64
 MAX_WORDS = 5_000_000
 MAX_WORD_LENGTH = 24
 MAX_ALPHABET = 243
@@ -52,10 +53,17 @@ def parse_key_file(text: bytes) -> bytes:
     return bytes.fromhex(text.decode("ascii"))
 
 
-def _subkey(key: bytes, label: str) -> bytes:
+_HKDF_HASHES: dict[str, type[HashAlgorithm]] = {
+    "sha256": SHA256,
+    "sha384": SHA384,
+    "sha512": SHA512,
+}
+
+
+def _subkey(key: bytes, label: str, hash_name: str = "sha256", length: int = 32) -> bytes:
     return HKDF(
-        algorithm=SHA256(),
-        length=32,
+        algorithm=_HKDF_HASHES[hash_name](),
+        length=length,
         salt=None,  # RFC 5869: no salt = HashLen zero bytes, same as an empty salt
         info=f"{KDF_LABEL}/{label}".encode(),
     ).derive(key)
@@ -72,9 +80,23 @@ def _chacha20(key: bytes, nonce: bytes):
     return Cipher(algorithms.ChaCha20(key, bytes(4) + nonce), mode=None).encryptor()
 
 
-# id -> (name, keystream factory). Ids are never reused.
-SUITES = {1: ("aes-256-ctr", _aes_256_ctr), 2: ("chacha20", _chacha20)}
-SUITE_IDS = {name: sid for sid, (name, _) in SUITES.items()}
+@dataclass(frozen=True)
+class Suite:
+    name: str
+    stream: object  # keystream factory (key, nonce) -> encryptor
+    hash: str  # HKDF and HMAC hash
+    tag_bytes: int  # full HMAC output, never truncated
+    mac_label: str
+
+
+# id -> suite. Ids are never reused.
+SUITES = {
+    1: Suite("aes-256-ctr", _aes_256_ctr, "sha256", 32, "mac"),
+    2: Suite("chacha20", _chacha20, "sha256", 32, "mac"),
+    3: Suite("aes-256-ctr-sha384", _aes_256_ctr, "sha384", 48, "mac/aes-256-ctr-sha384"),
+    4: Suite("aes-256-ctr-sha512", _aes_256_ctr, "sha512", 64, "mac/aes-256-ctr-sha512"),
+}
+SUITE_IDS = {s.name: sid for sid, s in SUITES.items()}
 
 
 class SurfaceCipher:
@@ -83,10 +105,13 @@ class SurfaceCipher:
             raise SfiError("key must be 32 bytes")
         if suite not in SUITE_IDS:
             raise SfiError(f"cipher must be one of: {', '.join(SUITE_IDS)}")
+        s = SUITES[SUITE_IDS[suite]]
         self.suite = suite
-        self._stream = SUITES[SUITE_IDS[suite]][1]
-        self.enc_key = _subkey(key, f"enc/{suite}")
-        self.mac_key = _subkey(key, "mac")
+        self.hash = s.hash
+        self.tag_bytes = s.tag_bytes
+        self._stream = s.stream
+        self.enc_key = _subkey(key, f"enc/{suite}", s.hash, 32)
+        self.mac_key = _subkey(key, s.mac_label, s.hash, s.tag_bytes)
 
     def keystream(self, nonce: bytes, count: int) -> list[int]:
         if len(nonce) != NONCE_BYTES:
@@ -103,8 +128,8 @@ class SurfaceCipher:
         return out[:count]
 
     def verify(self, data: bytes, tag: bytes) -> bool:
-        good = hmac.new(self.mac_key, data, sha256).digest()
-        return len(tag) == TAG_BYTES and hmac.compare_digest(good, tag)
+        good = hmac.new(self.mac_key, data, getattr(hashlib, self.hash)).digest()
+        return len(tag) == self.tag_bytes and hmac.compare_digest(good, tag)
 
     def decrypt(self, trits: list[int], nonce: bytes) -> list[int]:
         k = self.keystream(nonce, len(trits))
@@ -219,12 +244,13 @@ def open_index(data: bytes, key: bytes) -> tuple[FlatIndex, str]:
         bad(f"unknown version {data[3]}")
     if data[4] not in SUITES:
         bad(f"unknown cipher suite {data[4]}")
-    suite = SUITES[data[4]][0]
+    suite = SUITES[data[4]].name
+    tag_bytes = SUITES[data[4]].tag_bytes
     lang_len = data[5]
     if lang_len not in (2, 3):
         bad("bad language")
     header = 6 + lang_len + 8 + NONCE_BYTES
-    if len(data) < header + TAG_BYTES:
+    if len(data) < header + tag_bytes:
         bad("too short")
     language = data[6 : 6 + lang_len].decode("ascii", "replace")
     if not LANG.fullmatch(language):  # fullmatch: "$" also matches before a final newline
@@ -236,14 +262,14 @@ def open_index(data: bytes, key: bytes) -> tuple[FlatIndex, str]:
         bad("bad word count")
     if trits > MAX_TRITS:
         bad("stroke stream too long")
-    if len(data) != header + (trits + 4) // 5 + TAG_BYTES:
+    if len(data) != header + (trits + 4) // 5 + tag_bytes:
         bad("length does not match the header")
     nonce = data[at + 8 : at + 8 + NONCE_BYTES]
 
     cipher = SurfaceCipher(key, suite)
-    if not cipher.verify(data[:-TAG_BYTES], data[-TAG_BYTES:]):
+    if not cipher.verify(data[:-tag_bytes], data[-tag_bytes:]):
         raise SfiError(DAMAGED)
-    plain = cipher.decrypt(unpack_trits(data[header:-TAG_BYTES], trits), nonce)
+    plain = cipher.decrypt(unpack_trits(data[header:-tag_bytes], trits), nonce)
 
     pos = 0
 

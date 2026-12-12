@@ -25,11 +25,11 @@ mod plane;
 mod suite;
 mod trits;
 
-pub use cipher::SurfaceCipher;
+pub use cipher::{SurfaceCipher, MAX_TAG_BYTES};
 pub use error::{Corruption, HeaderError, SfiError};
-pub use file::{open_index, OpenedIndex, MAX_TRITS, MAX_WORDS, NONCE_BYTES, TAG_BYTES};
+pub use file::{open_index, OpenedIndex, MAX_TRITS, MAX_WORDS, NONCE_BYTES};
 pub use index::{FlatIndex, Match, MAX_LIMIT, MAX_WORD_LENGTH};
 pub use key::{parse_key_file, MasterKey};
 pub use plane::on_language_plane;
-pub use suite::{CipherSuite, KeystreamSource};
+pub use suite::{CipherSuite, KeystreamSource, SuiteHash};
 pub use trits::{pack_trits, stroke_digits, unpack_trits, STROKES};

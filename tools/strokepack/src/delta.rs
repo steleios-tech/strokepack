@@ -1,7 +1,9 @@
 //! Line-based delta: describe a new version as "copy these lines from the
 //! base, insert these bytes", so an update costs only what changed.
 //!
-//! delta = "SPD" | version 1 | sha256(base) 32 | sha256(output) 32 | out_len u64 BE | ops
+//! delta = "SPD" | version | hash(base) | hash(output) | out_len u64 BE | ops
+//! version 1: SHA-256 (32-byte hashes); 2: SHA-384 (48); 3: SHA-512 (64).
+//! A pack holds a delta of its own hash suite only (see `hash`).
 //! op    = 0x00 COPY  start u32 BE | count u32 BE   (whole lines of the base)
 //!       | 0x01 ADD   len u32 BE | bytes
 //!
@@ -11,30 +13,29 @@
 //! rebuilt output must hash to the recorded value.
 
 use crate::error::PackError;
-use sha2::{Digest, Sha256};
+use crate::hash::HashSuite;
 use std::collections::HashMap;
 
 const MAGIC: &[u8; 3] = b"SPD";
-const VERSION: u8 = 1;
 const OP_COPY: u8 = 0;
 const OP_ADD: u8 = 1;
-const HEADER_BYTES: usize = 3 + 1 + 32 + 32 + 8;
+
+/// Magic, version, two hashes and the output length.
+fn header_bytes(suite: HashSuite) -> usize {
+    3 + 1 + 2 * suite.bytes() + 8
+}
 /// A COPY op costs 9 bytes; shorter runs are cheaper as plain bytes.
 const MIN_COPY_BYTES: usize = 12;
 /// Candidate positions tried per line: bounds the work on very repetitive
 /// input (thousands of "}\n" lines) to linear time.
 const MAX_CANDIDATES: usize = 64;
 
-fn sha256(data: &[u8]) -> [u8; 32] {
-    Sha256::digest(data).into()
-}
-
 fn lines(data: &[u8]) -> Vec<&[u8]> {
     data.split_inclusive(|&b| b == b'\n').collect()
 }
 
-/// Builds the delta that turns `base` into `target`.
-pub fn diff(base: &[u8], target: &[u8]) -> Vec<u8> {
+/// Builds the delta that turns `base` into `target`, hashed with `suite`.
+pub fn diff(suite: HashSuite, base: &[u8], target: &[u8]) -> Vec<u8> {
     let old = lines(base);
     let new = lines(target);
     let mut index: HashMap<&[u8], Vec<u32>> = HashMap::new();
@@ -45,11 +46,11 @@ pub fn diff(base: &[u8], target: &[u8]) -> Vec<u8> {
         }
     }
 
-    let mut out = Vec::with_capacity(HEADER_BYTES + target.len() / 8);
+    let mut out = Vec::with_capacity(header_bytes(suite) + target.len() / 8);
     out.extend_from_slice(MAGIC);
-    out.push(VERSION);
-    out.extend_from_slice(&sha256(base));
-    out.extend_from_slice(&sha256(target));
+    out.push(suite.version());
+    out.extend_from_slice(suite.digest(base).as_bytes());
+    out.extend_from_slice(suite.digest(target).as_bytes());
     out.extend_from_slice(&(target.len() as u64).to_be_bytes());
 
     let mut pending: Vec<u8> = Vec::new();
@@ -102,21 +103,41 @@ fn flush_add(out: &mut Vec<u8>, pending: &mut Vec<u8>) {
 }
 
 /// Rebuilds the target from `base` and a delta; `max_out` caps the output.
-pub fn apply(base: &[u8], delta: &[u8], max_out: usize) -> Result<Vec<u8>, PackError> {
+/// The delta must use `suite` (the suite of the pack that carried it), so a
+/// pack can't hold a delta checked with a weaker hash than its own.
+pub fn apply(
+    suite: HashSuite,
+    base: &[u8],
+    delta: &[u8],
+    max_out: usize,
+) -> Result<Vec<u8>, PackError> {
     let bad = |m: &str| PackError::Format(format!("delta: {m}"));
-    if delta.len() < HEADER_BYTES || &delta[..3] != MAGIC {
+    if delta.len() < 4 || &delta[..3] != MAGIC {
         return Err(bad("missing SPD header"));
     }
-    if delta[3] != VERSION {
-        return Err(bad("unknown version"));
+    match HashSuite::of_version(delta[3]) {
+        None => return Err(bad("unknown version")),
+        Some(s) if s != suite => {
+            return Err(bad(&format!(
+                "uses {}, but its pack uses {}",
+                s.name(),
+                suite.name()
+            )));
+        }
+        Some(_) => {}
     }
-    if delta[4..36] != sha256(base) {
+    let n = suite.bytes();
+    let header = header_bytes(suite);
+    if delta.len() < header {
+        return Err(bad("missing SPD header"));
+    }
+    if delta[4..4 + n] != *suite.digest(base).as_bytes() {
         return Err(PackError::WrongBase(
             "base does not match the one this update was made from".into(),
         ));
     }
-    let want_hash = &delta[36..68];
-    let out_len = u64::from_be_bytes(delta[68..76].try_into().expect("8 bytes"));
+    let want_hash = &delta[4 + n..4 + 2 * n];
+    let out_len = u64::from_be_bytes(delta[4 + 2 * n..header].try_into().expect("8 bytes"));
     let out_len = usize::try_from(out_len)
         .ok()
         .filter(|&n| n <= max_out)
@@ -124,7 +145,7 @@ pub fn apply(base: &[u8], delta: &[u8], max_out: usize) -> Result<Vec<u8>, PackE
 
     let old = lines(base);
     let mut out = Vec::with_capacity(out_len);
-    let mut at = HEADER_BYTES;
+    let mut at = header;
     let take = |at: &mut usize, n: usize| -> Result<&[u8], PackError> {
         let end = at.checked_add(n).filter(|&e| e <= delta.len());
         let end = end.ok_or_else(|| bad("truncated"))?;
@@ -170,7 +191,7 @@ pub fn apply(base: &[u8], delta: &[u8], max_out: usize) -> Result<Vec<u8>, PackE
     if out.len() != out_len {
         return Err(bad("output shorter than declared"));
     }
-    if sha256(&out) != want_hash {
+    if suite.digest(&out).as_bytes() != want_hash {
         return Err(bad("rebuilt output does not match its fingerprint"));
     }
     Ok(out)
@@ -181,11 +202,65 @@ mod tests {
     use super::*;
 
     const LIMIT: usize = 1 << 20;
+    const S: HashSuite = HashSuite::Sha256;
+    const HEADER_BYTES: usize = 3 + 1 + 32 + 32 + 8;
+
+    fn diff(base: &[u8], target: &[u8]) -> Vec<u8> {
+        super::diff(S, base, target)
+    }
+
+    fn apply(base: &[u8], delta: &[u8], max_out: usize) -> Result<Vec<u8>, PackError> {
+        super::apply(S, base, delta, max_out)
+    }
 
     fn round_trip(base: &[u8], target: &[u8]) -> Vec<u8> {
         let d = diff(base, target);
         assert_eq!(apply(base, &d, LIMIT).unwrap(), target);
         d
+    }
+
+    #[test]
+    fn every_suite_round_trips_with_its_own_header() {
+        let (base, target) = (code(40), code(41));
+        for suite in HashSuite::ALL {
+            let d = super::diff(suite, &base, &target);
+            assert_eq!(d[3], suite.version());
+            assert_eq!(
+                d.len() - header_bytes(suite),
+                diff(&base, &target).len() - HEADER_BYTES
+            );
+            assert_eq!(super::apply(suite, &base, &d, LIMIT).unwrap(), target);
+            assert_eq!(header_bytes(suite), 12 + 2 * suite.bytes());
+        }
+        assert_eq!(header_bytes(S), HEADER_BYTES, "version 1 is unchanged");
+    }
+
+    #[test]
+    fn a_delta_of_another_suite_is_refused() {
+        let (base, target) = (code(10), code(11));
+        for made in HashSuite::ALL {
+            let d = super::diff(made, &base, &target);
+            for pack in HashSuite::ALL.into_iter().filter(|&p| p != made) {
+                let r = super::apply(pack, &base, &d, LIMIT);
+                assert!(
+                    matches!(&r, Err(PackError::Format(m)) if m.contains("but its pack uses")),
+                    "{made:?} delta in a {pack:?} pack: {r:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_relabelled_version_fails_its_hashes() {
+        // a SHA-512 delta whose version byte claims SHA-256 (or the reverse)
+        // reads hashes at the wrong offsets: the base check fails
+        let (base, target) = (code(10), code(11));
+        let mut d = super::diff(HashSuite::Sha512, &base, &target);
+        d[3] = 1;
+        assert!(apply(&base, &d, LIMIT).is_err());
+        let mut d = diff(&base, &target);
+        d[3] = 3;
+        assert!(super::apply(HashSuite::Sha512, &base, &d, LIMIT).is_err());
     }
 
     fn code(n: usize) -> Vec<u8> {
@@ -256,8 +331,11 @@ mod tests {
         m[0] = b'X';
         assert!(fmt(apply(&base, &m, LIMIT)), "bad magic");
         let mut m = good.clone();
-        m[3] = 2;
+        m[3] = 4;
         assert!(fmt(apply(&base, &m, LIMIT)), "bad version");
+        m[3] = 0;
+        assert!(fmt(apply(&base, &m, LIMIT)), "version 0");
+        assert!(fmt(apply(&base, &good[..3], LIMIT)), "no version byte");
         assert!(fmt(apply(&base, &with_ops(&[9]), LIMIT)), "unknown op");
         assert!(
             fmt(apply(&base, &with_ops(&[0, 0, 0]), LIMIT)),

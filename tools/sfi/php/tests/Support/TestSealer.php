@@ -58,6 +58,6 @@ final class TestSealer
             $packed = $tamper($packed);
         }
         $body = self::header($suite, $lang, $words, strlen($plain), $nonce) . $packed;
-        return $body . hash_hmac('sha256', $body, $cipher->macKey(), true);
+        return $body . $cipher->tag($body);
     }
 }

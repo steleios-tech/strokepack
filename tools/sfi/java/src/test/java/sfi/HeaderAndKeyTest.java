@@ -109,7 +109,7 @@ class HeaderAndKeyTest {
         assertEquals(CipherSuite.CHACHA20, assertDoesNotThrow(() -> CipherSuite.byName("chacha20")));
         for (String bad : Arrays.asList("rc4", "", "ChaCha20", "aes-128-ctr", null)) {
             SfiException e = assertThrows(SfiException.class, () -> CipherSuite.byName(bad));
-            assertEquals("cipher must be one of: aes-256-ctr, chacha20", e.getMessage());
+            assertEquals("cipher must be one of: aes-256-ctr, chacha20, aes-256-ctr-sha384, aes-256-ctr-sha512", e.getMessage());
         }
     }
 
@@ -124,7 +124,7 @@ class HeaderAndKeyTest {
     // --- header ------------------------------------------------------------
 
     @ParameterizedTest
-    @ValueSource(ints = {0, 3, 4, 255})
+    @ValueSource(ints = {0, 5, 6, 255})
     void unknownSuiteIdsAreRefused(int id) {
         byte[] file = Vectors.file("chacha20");
         file[4] = (byte) id;

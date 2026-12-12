@@ -22,7 +22,7 @@ fn suites(v: &serde_json::Value) -> Vec<(CipherSuite, &serde_json::Value)> {
 }
 
 #[test]
-fn both_suites_published_with_matching_ids() {
+fn every_suite_published_with_matching_ids() {
     let v = vectors();
     let got: Vec<(String, u64)> = v["suites"]
         .as_array()
@@ -35,11 +35,22 @@ fn both_suites_published_with_matching_ids() {
             )
         })
         .collect();
-    assert_eq!(got, [("aes-256-ctr".into(), 1), ("chacha20".into(), 2)]);
+    assert_eq!(
+        got,
+        [
+            ("aes-256-ctr".into(), 1),
+            ("chacha20".into(), 2),
+            ("aes-256-ctr-sha384".into(), 3),
+            ("aes-256-ctr-sha512".into(), 4),
+        ]
+    );
     for (suite, s) in suites(&v) {
         assert_eq!(u64::from(suite.id()), s["id"].as_u64().unwrap());
         assert_eq!(CipherSuite::from_id(suite.id()), Some(suite));
+        assert_eq!(suite.hash().name(), s["hash"].as_str().unwrap());
+        assert_eq!(suite.tag_bytes() as u64, s["tagBytes"].as_u64().unwrap());
     }
+    assert_eq!(CipherSuite::ALL.len(), got.len());
 }
 
 #[test]
@@ -54,10 +65,19 @@ fn sub_keys() {
         );
         assert_eq!(
             to_hex(c.mac_key()),
-            v["macKey"].as_str().unwrap(),
+            s["macKey"].as_str().unwrap(),
             "{suite:?}"
         );
+        assert_eq!(c.mac_key().len(), suite.tag_bytes(), "{suite:?}");
     }
+    assert_eq!(
+        to_hex(
+            SurfaceCipher::new(&key(&v), CipherSuite::ChaCha20)
+                .unwrap()
+                .mac_key()
+        ),
+        v["macKey"].as_str().unwrap()
+    );
 }
 
 #[test]
@@ -207,7 +227,7 @@ fn unknown_suites_and_version_1_refused() {
     let v = vectors();
     for name in ["chacha20", "aes-256-ctr"] {
         let file = suite_file(&v, name);
-        for sid in [0u8, 3, 255] {
+        for sid in [0u8, 5, 255] {
             let mut bad = file.clone();
             bad[4] = sid;
             let err = open_index(&bad, &key(&v)).unwrap_err();
@@ -225,13 +245,27 @@ fn unknown_suites_and_version_1_refused() {
         let err = open_index(&bad, &key(&v)).unwrap_err();
         assert_eq!(err.to_string(), "not a sealed index: unknown version 1");
     }
-    // Relabelling a file to the other known suite fails the tag.
-    let mut relabelled = suite_file(&v, "chacha20");
-    relabelled[4] = 1;
-    assert_eq!(
-        open_index(&relabelled, &key(&v)).unwrap_err(),
-        SfiError::Damaged(Corruption::Tag)
-    );
+    // Relabelling a file to another known suite fails the tag (same tag
+    // length) or the length check (another tag length).
+    for (suite, s) in suites(&v) {
+        for other in CipherSuite::ALL {
+            if other == suite {
+                continue;
+            }
+            let mut relabelled = hex(s["file"].as_str().unwrap());
+            relabelled[4] = other.id();
+            let want = if other.tag_bytes() == suite.tag_bytes() {
+                SfiError::Damaged(Corruption::Tag)
+            } else {
+                SfiError::NotSealedIndex(HeaderError::LengthMismatch)
+            };
+            assert_eq!(
+                open_index(&relabelled, &key(&v)).unwrap_err(),
+                want,
+                "{suite:?} as {other:?}"
+            );
+        }
+    }
     assert_eq!(
         CipherSuite::from_name("rc4").unwrap_err(),
         SfiError::UnknownSuiteName
@@ -240,6 +274,34 @@ fn unknown_suites_and_version_1_refused() {
         CipherSuite::from_name("ChaCha20").unwrap_err(),
         SfiError::UnknownSuiteName
     );
+}
+
+#[test]
+fn tag_length_is_the_suites() {
+    let v = vectors();
+    for (suite, s) in suites(&v) {
+        let file = hex(s["file"].as_str().unwrap());
+        let mut longer = file.clone();
+        longer.push(0);
+        let cut = file.len() - suite.tag_bytes();
+        for bad in [&file[..file.len() - 1], &file[..cut], longer.as_slice()] {
+            assert!(
+                matches!(
+                    open_index(bad, &key(&v)).unwrap_err(),
+                    SfiError::NotSealedIndex(_)
+                ),
+                "{suite:?} with {} bytes",
+                bad.len()
+            );
+        }
+        let c = SurfaceCipher::new(&key(&v), suite).unwrap();
+        let (body, tag) = file.split_at(cut);
+        assert!(c.verify(body, tag).is_ok());
+        assert_eq!(
+            c.verify(body, &tag[..tag.len() - 1]).unwrap_err(),
+            SfiError::Damaged(Corruption::Tag)
+        );
+    }
 }
 
 #[test]

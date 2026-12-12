@@ -4,7 +4,7 @@ The core claims of the project are machine-checked in Lean 4 with Mathlib. The p
 
 ## What is proved
 
-The library is `Formal`, built from nine files in `formal/Formal/`. `formal/Formal.lean` imports them all.
+The library is `Formal`, built from eleven files in `formal/Formal/`. `formal/Formal.lean` imports them all.
 
 | File | What it proves |
 | --- | --- |
@@ -17,6 +17,7 @@ The library is `Formal`, built from nine files in `formal/Formal/`. `formal/Form
 | `Merkle.lean` | Merkle manifests, mirroring `merkle.rs`: every honest proof verifies, and with collision-free hashing a proof that rebuilds the signed root has the publisher's entry, index and path. |
 | `Schemes.lean` | Signature schemes, mirroring `signing.rs`, `pack.rs` and `manifest.rs`: pack and manifest flags are canonical (each accepted setting names exactly one scheme: Ed25519, hybrid ML-DSA-65 or hybrid ML-DSA-87); every scheme has its own signature length; a hybrid key accepts only its own ML-DSA level with both halves valid (no downgrade); nothing is accepted without Ed25519; roots with any ML-DSA-87 key use format 2. |
 | `Trust.lean` | Trust roots, mirroring `trust.rs`: a thief with fewer than the threshold of root keys cannot move a device through any chain; versions never go down; repeated keys cannot inflate a threshold; manifests are accepted only from a role covering the name; root keys and revoked keys never sign. |
+| `Hashes.lean` | Hash suites, mirroring `hash.rs`, `trust.rs` and the minimum-suite checks: the version bytes and root formats name exactly one suite each; a raised minimum never accepts more; a manifest's packs share its suite; a chain of root rotations never lowers the suite; everything accepted under a root meets the root's suite. |
 | `Blocks.lean` | Hilbert-ordered block skipping is exact: the block bound is sound, every word in a skipped block would be rejected by the linear scan, and skipping leaves the same k best. |
 
 Two more files sit outside the `Formal` library:
@@ -139,6 +140,18 @@ theorem accepts_iff (key signed : Scheme) (edOk pqOk : Bool) :
 
 So a device with a hybrid key accepts only a signature of exactly its own ML-DSA level, with both halves valid: an ML-DSA-87 device never takes an ML-DSA-65 or Ed25519-only signature (`ml_dsa_87_key`), and an ML-DSA-65 device never takes an ML-DSA-87 one (`ml_dsa_65_key_refuses_87`). `packFlags_of_packScheme` and `packScheme_accepts_four` show that of the eight settings of the pack's three signature bits exactly the four the packer writes are accepted; `pack_accepted_level` joins the two: an accepted pack's header names the device's own scheme. Also: `sigBytes_injective`, `manifestFlags_of_manifestScheme`, `manifestScheme_accepts_three`, `hybrid_needs_both`, `accepts_needs_ed`, `accepts_own`, `rootFormat_one_iff` and `rootFormat_eq_two_of_mem`. The Rust tests check the same table (`acceptance_rule_truth_table`, `scheme_flags_are_canonical`). See [security.md](security.md).
 
+### Hash suites
+
+From `Hashes.lean`. A suite is read from one version byte (`ofVersion`) or one root format (`formatSuite`); both are canonical, so an accepted byte is the one written for its suite (`version_of_ofVersion`, `formatSuite_rootFormat`), and exactly three version bytes and four root formats are accepted (`ofVersion_accepts_three`, `formatSuite_accepts_four`). A device under a trust root accepts nothing weaker than the root:
+
+```lean
+theorem under_root_at_least {root cli m p : Suite} {entries : List Suite}
+    (hm : atLeast m (maxSuite cli root)) (hone : oneSuite m entries)
+    (hp : p ∈ entries) : atLeast m root ∧ atLeast p root
+```
+
+`chain_suite_mono` and `chain_last_at_least` show that a chain of accepted rotations never lowers the suite. Also: `rank_injective`, `digestBytes_injective`, `deltaHeader_injective`, `rootBytes_injective`, `atLeast_sha256`, `atLeast_sha512`, `atLeast_mono`, `atLeast_maxSuite`, `covered_pack_at_least` and `rootFormat_ge_three`. The Rust tests check the same rules (`hash.rs`, `trust.rs`, `pack.rs`). See [hash suites](pack-format.md#hash-suites).
+
 ### Hilbert-ordered blocks
 
 From `Blocks.lean`. `bound_val_ge` shows a block's bound is at least the score of every word of that length in the block. `skip_implies_scan_rejects` shows that if the bound is strictly worse than the current k-th best, the linear scan would reject every word in the block. `inTop_erase` and `inTop_sdiff` show that removing those words leaves the same k best. The block order appears in no statement, so Hilbert order only changes how many blocks are skipped. See [hilbert-order.md](hilbert-order.md).
@@ -174,8 +187,8 @@ lake exe search <word> [limit 1-100] [word list]
 
 The proofs are strong, but they are about models. Read them with these limits in mind.
 
-- **Cryptography is assumed, not proved.** Signatures are a Boolean input. SHA-256 is an arbitrary function, assumed injective or collision-free only in the theorems that say so. Encryption, MACs and compression are a `Layers` structure with stated assumptions. ML-DSA-65, ML-DSA-87 and Ed25519 are tested (both ML-DSA levels against NIST ACVP known-answer vectors, and cross-checked with OpenSSL), not proved.
-- **The code is not extracted from Lean.** The Rust and TypeScript code is written by hand. `Merkle.lean`, `Trust.lean` and `Schemes.lean` mirror the Rust functions one by one, and the Lean `example`s and the Rust and TypeScript tests check the same values, but nothing proves that the compiled code matches the model.
+- **Cryptography is assumed, not proved.** Signatures are a Boolean input. Each hash (SHA-256, SHA-384 or SHA-512) is an arbitrary function, assumed injective or collision-free only in the theorems that say so; `Hashes.lean` is about which suite is used, not about the hash functions themselves, which are tested against FIPS 180-4 known answers. Encryption, MACs and compression are a `Layers` structure with stated assumptions. ML-DSA-65, ML-DSA-87 and Ed25519 are tested (both ML-DSA levels against NIST ACVP known-answer vectors, and cross-checked with OpenSSL), not proved.
+- **The code is not extracted from Lean.** The Rust and TypeScript code is written by hand. `Merkle.lean`, `Trust.lean`, `Schemes.lean` and `Hashes.lean` mirror the Rust functions one by one, and the Lean `example`s and the Rust and TypeScript tests check the same values, but nothing proves that the compiled code matches the model.
 - **Mixed-script words are not covered.** The word-vector proofs model words whose characters share one plane.
 - **No Unicode tables in Lean.** Lean has no Unicode category tables, so `lake exe search` accepts only ASCII letters and digits, and the resolver's script tests are tested in TypeScript rather than proved.
 - **Floating point is tested, not proved.** Placement is proved over exact rationals; the TypeScript code uses floating point and is tested to invert exactly.

@@ -9,6 +9,8 @@ A device that trusts one fixed verify key must be reflashed to replace that key,
 
 All keys are hybrid: Ed25519 + ML-DSA-65, or Ed25519 + ML-DSA-87 (`sign-keygen --ml-dsa-87`). Ed25519-only keys are refused. One root may list keys of both levels, so a fleet can move to ML-DSA-87 by rotation: the current root keys sign a new root that lists ML-DSA-87 keys. Each key verifies only signatures of its own level. The manifest formats (list and Merkle, see [manifests.md](manifests.md)) don't change: the device decides which keys may sign for the name it installs.
 
+A root also sets a **hash suite** with an optional `hash sha384` or `hash sha512` line in its spec (the default is `sha256`). The suite hashes the key ids, and it is the weakest suite the device accepts for any manifest, proof or pack verified under the root. A later root can keep or raise the suite, never lower it, so a fleet can move from SHA-256 to SHA-384 by rotation the same way it moves to ML-DSA-87.
+
 ## Commands
 
 On the build server, or on each root key holder's own machine:
@@ -32,9 +34,10 @@ root-key keys/root-b.pub
 root-key keys/root-c.pub
 role planes keys keys/planes.pub prefixes planes/
 role sensor keys keys/sensor.pub keys/sensor-2.pub prefixes sensor/ boot.env
+hash sha384                # optional: sha256 (default), sha384 or sha512
 ```
 
-Spec rules: `#` starts a comment; `version`, `expires-in` and `threshold` are each given once, as whole numbers from 1; a root key may not be listed twice, nor a key or prefix twice within one role; a role name may not be defined twice. Expiry is the build machine's time plus `expires-in`, and the build machine's clock must be set (2026 or later).
+Spec rules: `#` starts a comment; `version`, `expires-in`, `threshold` and `hash` are each given once, as whole numbers from 1; a root key may not be listed twice, nor a key or prefix twice within one role; a role name may not be defined twice. Expiry is the build machine's time plus `expires-in`, and the build machine's clock must be set (2026 or later).
 
 On the device:
 
@@ -54,17 +57,18 @@ The TypeScript wrapper has the same operations: `trustRootSpecText`, `Strokepack
 
 ## Rules a device follows (fail closed)
 
-- **Rotation.** Root N+1 is accepted only if its version is exactly N+1, it is signed by the threshold of root N's root keys, **and** by the threshold of its own. A thief needs the threshold of the keys the device trusts now. A key dropped from a root is no longer trusted once the device has moved on, and the device never moves back.
-- **Distinct keys.** Keys in a root are distinct, and signatures are sorted by key id (SHA-256 of the public key) with no repeats, so one key can't count twice towards a threshold.
+- **Rotation.** Root N+1 is accepted only if its version is exactly N+1, its hash suite is at least root N's, it is signed by the threshold of root N's root keys, **and** by the threshold of its own. A thief needs the threshold of the keys the device trusts now. A key dropped from a root is no longer trusted once the device has moved on, and the device never moves back.
+- **Distinct keys.** Keys in a root are distinct, and signatures are sorted by key id (the root's hash of the public key) with no repeats, so one key can't count twice towards a threshold.
 - **Bad signatures.** A signature that the check uses and that doesn't verify refuses the root, even if enough others do. Signatures by keys the check doesn't use are ignored.
 - **All or nothing.** `trust` writes the trusted root only if every step in the chain passes.
+- **Hash suite.** A manifest, proof or pack whose suite is weaker than the root's is refused before its signature is checked.
 - **Roles.** A manifest is accepted only if it verifies under a key whose role covers the requested name. Root keys can't be role keys. If no role covers the name, the update is refused.
 - **Expiry.** At unpack, the trusted root must carry its own threshold of signatures, must not have expired by the device's time, and may expire at most 3 x 366 days ahead. The device's time is the latest of its clock, `--start-time` and the state file's time floor, as for manifests. A device whose time reads before 2026 refuses the root. `trust` itself doesn't check expiry. An expired root stops all updates until a newer root is installed.
 
 ## File format
 
 ```text
-"SPT" | format 1 or 2 | root version u64 BE | expires u64 BE (Unix s)
+"SPT" | format 1, 2, 3 or 4 | root version u64 BE | expires u64 BE (Unix s)
   | key count u8 (1-16) | keys: [level u8] Ed25519 public 32
       | ML-DSA-65 public 1952 (or ML-DSA-87 public 2592)
   | threshold u8 | root key count u8 | root key indices u8 (ascending)
@@ -72,11 +76,20 @@ The TypeScript wrapper has the same operations: `trustRootSpecText`, `Strokepack
       name length u8 | name | key count u8 | key indices u8 (ascending)
       | prefix count u8 (1-16) | prefixes: length u8 | prefix
   | signature count u8 (0-32) | signatures, ascending by key id:
-      key id 32 | [level u8] | Ed25519 signature 64
+      key id H | [level u8] | Ed25519 signature 64
       | ML-DSA-65 signature 3309 (or ML-DSA-87 signature 4627)
 ```
 
 A root whose keys are all ML-DSA-65 is format 1, with no level bytes. A root that lists any ML-DSA-87 key is format 2: every key and every signature starts with its level byte, `65` or `87`. A format-1 root can't carry an ML-DSA-87 signature, so `root-sign` refuses an ML-DSA-87 key on an all-ML-DSA-65 root.
+
+Formats 3 and 4 have the layout of format 2 (with level bytes) and SHA-384 or SHA-512 key ids. H, the key id length, is 32 in formats 1 and 2, 48 in format 3 and 64 in format 4.
+
+| Format | Hash suite | Level bytes |
+| --- | --- | --- |
+| 1 | `sha256` | no (all keys ML-DSA-65) |
+| 2 | `sha256` | yes |
+| 3 | `sha384` | yes |
+| 4 | `sha512` | yes |
 
 The signatures cover every byte before the signature count, with their own ML-DSA context (`strokepack/root/v1`), so a root signature can never pass for a pack or manifest signature. Parsing is strict:
 
@@ -94,7 +107,7 @@ A root file can be written in text or packed strokes. `trust` stores the newest 
 - **The first root.** The device has nothing to check its first root against. Install it at provisioning over a channel you trust.
 - **Role thresholds.** Delegated roles take any one of their keys. Only the root role has a threshold.
 - **Shared manifest counter.** Every role's manifests share the one manifest version in the device state file. Coordinate versions across roles. A role key that signs a very high version for a name the device installs makes it refuse lower versions from every role.
-- **Proofs.** The rotation and role rules are proved in `formal/Formal/Trust.lean`. The signature schemes are assumed.
+- **Proofs.** The rotation and role rules are proved in `formal/Formal/Trust.lean`, and the hash-suite rules (a chain of roots never lowers its suite, and everything accepted under a root meets it) in `formal/Formal/Hashes.lean`. The signature schemes are assumed.
 
 See [security.md](security.md) for the wider threat model.
 

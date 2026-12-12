@@ -67,17 +67,17 @@ For the small config file, the hybrid signature (3,373 bytes: Ed25519 64 +
 ML-DSA-65 3,309) is larger than the compressed, encrypted file it protects.
 An **update manifest** signs a whole batch once instead. It lists, for each
 pack, a name (what the device installs), the release number and the
-SHA-256 of the pack's bytes; the packs themselves carry no signature. So
-each extra pack costs one 41-byte entry plus its name, instead of 3,373
-bytes of signature.
+hash of the pack's bytes (SHA-256 by default); the packs themselves carry
+no signature. So each extra pack costs one 41-byte entry plus its name
+(73 bytes with SHA-512), instead of 3,373 bytes of signature.
 
 The manifest layout (entries sorted by name; the signature covers every
 byte before it):
 
-    "SPM" | version 1 | flags (bit 0 = hybrid) | manifest version u64 BE
+    "SPM" | version (hash suite) | flags (bit 0 = hybrid) | manifest version u64 BE
       | expiry u64 BE (Unix seconds) | count u16 BE | entries | signature
     entry = name length u8 | name (1-64 bytes of A-Z a-z 0-9 . _ - /)
-      | release u64 BE | SHA-256 of the pack (32 bytes)
+      | release u64 BE | hash of the pack (32, 48 or 64 bytes)
 
 - **Build server:** `strokepack manifest <out> <name>=<pack>... --manifest-version <n> --expires-in <seconds>`
   (signing key as for `pack`; each pack must have a release number).

@@ -9,9 +9,34 @@ import { codeFromExit, UpdateError } from "./ExitCodes.ts";
  */
 export type PackSecret = { keyFile: string } | { passphrase: string };
 
+/**
+ * A hash suite: SHA-256 (the default), SHA-384 or SHA-512. A pack's suite
+ * is its passphrase key derivation (PBKDF2-HMAC) and delta hash, and a
+ * manifest uses its packs' suite.
+ */
+export type HashName = "sha256" | "sha384" | "sha512";
+/** Weakest first. */
+export const HASHES: readonly HashName[] = ["sha256", "sha384", "sha512"];
+
+/** `h` as a hash name; anything else (including `null`) is refused. */
+export function validHash(h: unknown, what = "hash"): HashName {
+	const found = HASHES.find((x) => x === h);
+	if (found === undefined) {
+		throw new Error(`${what} must be sha256, sha384 or sha512`);
+	}
+	return found;
+}
+
+/** Whether `hash` meets the minimum `min`. */
+export function hashAtLeast(hash: HashName, min: HashName): boolean {
+	return HASHES.indexOf(hash) >= HASHES.indexOf(min);
+}
+
 export interface PackOptions {
 	/** A full pack to store only the difference from. */
 	base?: string;
+	/** The pack's hash suite (default sha256). */
+	hash?: HashName;
 	/** Release number written into the (authenticated) header; from 1. */
 	release?: number;
 	/**
@@ -25,6 +50,8 @@ export interface UnpackOptions {
 	base?: string;
 	/** Refuse packs with an older release number (rollback protection). */
 	minRelease?: number;
+	/** Refuse packs of a weaker hash suite. */
+	minHash?: HashName;
 }
 
 export interface Unpacked {
@@ -35,6 +62,8 @@ export interface Unpacked {
 	signature: SignatureStatus;
 	/** Which signatures the pack carries. */
 	signatureScheme: SignatureScheme;
+	/** The hash suite of the pack (and, for a manifest, of the manifest). */
+	hash: HashName;
 }
 
 export type SignatureStatus = "verified" | "unchecked" | "none";
@@ -88,6 +117,8 @@ export interface ManifestOptions {
 /** What strokepack reports after writing a manifest. */
 export interface ManifestWritten {
 	form: "list" | "merkle";
+	/** The suite of the manifest: that of the packs it lists. */
+	hash: HashName;
 	entries: number;
 	manifestVersion: number;
 	expires: number;
@@ -116,6 +147,11 @@ export interface ManifestUnpackOptions {
 	/** Refuse manifests older than this, on top of the stored version. */
 	minManifestVersion?: number;
 	minRelease?: number;
+	/**
+	 * Refuse manifests (and so packs) of a weaker hash suite. A trusted
+	 * root's own suite is a minimum too.
+	 */
+	minHash?: HashName;
 	/**
 	 * The device's trusted root file (keys and roles), instead of a single
 	 * verify key: the manifest must be signed by a key whose role covers
@@ -152,6 +188,11 @@ export interface TrustRootSpec {
 	/** Public key files of the root keys (hybrid). */
 	rootKeys: readonly string[];
 	roles: readonly TrustRole[];
+	/**
+	 * Key ids, and the weakest suite devices accept under this root
+	 * (default sha256). A newer root may not use a weaker one.
+	 */
+	hash?: HashName;
 }
 
 /** strokepack's limits for trust roots. */
@@ -250,6 +291,9 @@ export function trustRootSpecText(spec: TrustRootSpec): string {
 		`threshold ${spec.threshold}`,
 		...spec.rootKeys.map((k) => `root-key ${specPath(k)}`),
 	];
+	if (spec.hash !== undefined) {
+		lines.push(`hash ${validHash(spec.hash, "root hash")}`);
+	}
 	const names = new Set<string>();
 	for (const role of spec.roles) {
 		if (
@@ -367,6 +411,9 @@ export class StrokepackCli {
 			args.push("--release", String(validRelease(opts.release)));
 		}
 		if (opts.packed === true) args.push("--packed");
+		if (opts.hash !== undefined) {
+			args.push("--hash", validHash(opts.hash));
+		}
 		this.run(args, 0);
 	}
 
@@ -523,8 +570,14 @@ export class StrokepackCli {
 		if (minRelease > 0) {
 			args.push("--min-release", String(validRelease(minRelease)));
 		}
+		const minHash =
+			opts.minHash === undefined
+				? undefined
+				: validHash(opts.minHash, "minHash");
+		if (minHash !== undefined) args.push("--min-hash", minHash);
 		const { stdout, stderr } = this.run(args, maxBytes);
 		const report = manifestFromLog(stderr);
+		const hash = checkedHash(stderr, minHash);
 		const { pack, key } = signatureSchemesFromLog(stderr);
 		if (signatureFromLog(stderr) !== "verified" || report.name !== opts.name) {
 			throw new UpdateError(
@@ -560,6 +613,7 @@ export class StrokepackCli {
 			release,
 			signature: "verified",
 			signatureScheme: pack,
+			hash,
 			...report,
 			...(trusted ?? {}),
 		};
@@ -597,7 +651,13 @@ export class StrokepackCli {
 		if (minRelease > 0) {
 			args.push("--min-release", String(validRelease(minRelease)));
 		}
+		const minHash =
+			opts.minHash === undefined
+				? undefined
+				: validHash(opts.minHash, "minHash");
+		if (minHash !== undefined) args.push("--min-hash", minHash);
 		const { stdout, stderr } = this.run(args, maxBytes);
+		const hash = checkedHash(stderr, minHash);
 		const signature = signatureFromLog(stderr);
 		const { pack, key } = signatureSchemesFromLog(stderr);
 		// strokepack enforces both rules itself; check its report as well.
@@ -615,6 +675,7 @@ export class StrokepackCli {
 			release: releaseFromLog(stderr),
 			signature,
 			signatureScheme: pack,
+			hash,
 		};
 	}
 
@@ -721,6 +782,40 @@ export function signatureFromLog(stderr: string): SignatureStatus {
 	throw new Error("strokepack did not report a signature status");
 }
 
+/** The hash suite from the first log line with this msg; missing fails closed. */
+export function hashFromLog(stderr: string, msg = "unpacked"): HashName {
+	for (const line of logLines(stderr)) {
+		let e: unknown;
+		try {
+			e = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (typeof e !== "object" || e === null) continue;
+		const rec = e as Record<string, unknown>;
+		if (rec.msg !== msg) continue;
+		const found = HASHES.find((h) => h === rec.hash);
+		if (found !== undefined) return found;
+		break;
+	}
+	throw new Error("strokepack did not report a hash suite");
+}
+
+/**
+ * The reported suite, checked against `minHash` as well (strokepack
+ * enforces it itself; a report below it fails closed).
+ */
+function checkedHash(stderr: string, minHash: HashName | undefined): HashName {
+	const hash = hashFromLog(stderr);
+	if (minHash !== undefined && !hashAtLeast(hash, minHash)) {
+		throw new UpdateError(
+			"auth_failed",
+			`hash suite ${hash} is weaker than the required ${minHash}`,
+		);
+	}
+	return hash;
+}
+
 /**
  * The pack's signature scheme and the verify key's scheme, from the
  * unpacked log line. Missing or unknown values fail closed.
@@ -811,7 +906,8 @@ export function trustFromLog(
 
 /**
  * The fields of strokepack's "manifest written" log line. Anything but sane
- * numbers (and, for the Merkle form, a 32-byte hex root) fails closed.
+ * numbers, a known hash suite (and, for the Merkle form, a hex root of
+ * that suite's length) fails closed.
  */
 export function manifestWrittenFromLog(stderr: string): ManifestWritten {
 	const whole = (n: unknown): n is number =>
@@ -829,16 +925,22 @@ export function manifestWrittenFromLog(stderr: string): ManifestWritten {
 		if (!whole(e.entries) || !whole(e.manifest_version) || !whole(e.expires)) {
 			break;
 		}
+		const hash = HASHES.find((h) => h === e.hash);
+		if (hash === undefined) break;
 		const base = {
+			hash,
 			entries: e.entries,
 			manifestVersion: e.manifest_version,
 			expires: e.expires,
 		};
 		if (e.manifest_form === undefined) return { form: "list", ...base };
+		// The root is one hash of the manifest's suite: 32, 48 or 64 bytes.
+		const rootHex = { sha256: 64, sha384: 96, sha512: 128 }[hash];
 		if (
 			e.manifest_form === "merkle" &&
 			typeof e.merkle_root === "string" &&
-			/^[0-9a-f]{64}$/.test(e.merkle_root) &&
+			e.merkle_root.length === rootHex &&
+			/^[0-9a-f]+$/.test(e.merkle_root) &&
 			whole(e.proof_out_bytes_min) &&
 			whole(e.proof_out_bytes_max)
 		) {

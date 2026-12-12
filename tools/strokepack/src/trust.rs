@@ -17,7 +17,7 @@
 //! after the device moves on; and a device never moves back.
 //!
 //! ```text
-//! "SPT" | format 1 or 2 | root version u64 BE | expires u64 BE (Unix s)
+//! "SPT" | format 1 to 4 | root version u64 BE | expires u64 BE (Unix s)
 //!   | key count u8 (1-16) | keys: [level u8] hybrid public key
 //!       (Ed25519 32 | ML-DSA-65 1952, or with ML-DSA-87 2592)
 //!   | threshold u8 | root key count u8 | root key indices u8 (ascending)
@@ -25,7 +25,8 @@
 //!       name length u8 | name | key count u8 | key indices u8 (ascending)
 //!       | prefix count u8 (1-16) | prefixes: length u8 | prefix
 //!   | signature count u8 (0-32) | signatures, ascending by key id:
-//!       key id (SHA-256 of the public key, 32) | [level u8]
+//!       key id (hash of the public key: SHA-256 32, SHA-384 48 or
+//!       SHA-512 64, by format) | [level u8]
 //!       | hybrid signature (3373, or with ML-DSA-87 4691)
 //! ```
 //!
@@ -38,6 +39,12 @@
 //! keys to an all-ML-DSA-65 root is refused. Each signature must match the
 //! level of the key that checks it (see `signing`).
 //!
+//! Formats 3 and 4 are format 2 with SHA-384 and SHA-512 key ids: the
+//! root's hash suite (spec line `hash sha384` or `hash sha512`). The suite
+//! is also the minimum for every manifest and pack a device checks under
+//! the root, and a root can only be followed by one of the same or a
+//! stronger suite, so a fleet moved to SHA-384 can't be moved back.
+//!
 //! Signatures cover every byte before the signature count, with their own
 //! ML-DSA context (`strokepack/root/v1`). Keys are hybrid only and distinct;
 //! a root key can't also be a role key. Signatures by keys the check doesn't
@@ -45,18 +52,23 @@
 //! refused (fail closed).
 
 use crate::error::PackError;
+use crate::hash::{Hash, HashSuite, MAX_HASH_BYTES};
 use crate::manifest::{Clock, Reader, validate_name};
 use crate::signing::{
     HYBRID_87_PUBLIC_BYTES, HYBRID_87_SIG_BYTES, HYBRID_PUBLIC_BYTES, Purpose, Scheme, SignKey,
     VerifyKey,
 };
-use sha2::{Digest, Sha256};
 
 pub const MAGIC: &[u8; 3] = b"SPT";
-/// All keys and signatures ML-DSA-65, no level bytes.
+/// SHA-256 key ids; all keys and signatures ML-DSA-65, no level bytes.
 const FORMAT_1: u8 = 1;
-/// Level bytes before every key and signature (any ML-DSA-87 key listed).
+/// SHA-256 key ids; level bytes before every key and signature (any
+/// ML-DSA-87 key listed).
 const FORMAT_2: u8 = 2;
+/// As format 2, with SHA-384 key ids.
+const FORMAT_3: u8 = 3;
+/// As format 2, with SHA-512 key ids.
+const FORMAT_4: u8 = 4;
 const LEVEL_65: u8 = 65;
 const LEVEL_87: u8 = 87;
 pub const MAX_KEYS: usize = 16;
@@ -74,7 +86,18 @@ pub const MAX_ROOT_BYTES: usize = 4
     + 1
     + MAX_ROLES * (1 + 64 + 1 + MAX_KEYS + 1 + MAX_PREFIXES * 65)
     + 1
-    + MAX_SIGNATURES * (32 + 1 + HYBRID_87_SIG_BYTES);
+    + MAX_SIGNATURES * (MAX_HASH_BYTES + 1 + HYBRID_87_SIG_BYTES);
+
+/// The hash suite of a format, and whether it has level bytes.
+fn format_layout(format: u8) -> Result<(HashSuite, bool), PackError> {
+    match format {
+        FORMAT_1 => Ok((HashSuite::Sha256, false)),
+        FORMAT_2 => Ok((HashSuite::Sha256, true)),
+        FORMAT_3 => Ok((HashSuite::Sha384, true)),
+        FORMAT_4 => Ok((HashSuite::Sha512, true)),
+        _ => Err(bad(&format!("has unknown format version {format}"))),
+    }
+}
 
 /// The scheme of a raw hybrid public key, from its length.
 pub fn key_scheme(raw: &[u8]) -> Result<Scheme, PackError> {
@@ -101,10 +124,11 @@ fn level_scheme(level: u8) -> Result<Scheme, PackError> {
     }
 }
 
-pub type KeyId = [u8; 32];
+/// The hash of a raw hybrid public key, under a root's suite.
+pub type KeyId = Hash;
 
-pub fn key_id(public: &[u8]) -> KeyId {
-    Sha256::digest(public).into()
+pub fn key_id(suite: HashSuite, public: &[u8]) -> KeyId {
+    suite.digest(public)
 }
 
 /// A role: which keys may sign manifests for which pack names.
@@ -135,6 +159,8 @@ pub struct Root {
     pub threshold: u8,
     pub root_keys: Vec<u8>,
     pub roles: Vec<Role>,
+    /// Key ids, and the minimum suite of what is checked under this root.
+    pub hash: HashSuite,
 }
 
 /// A root and its signatures, as read from a file.
@@ -176,7 +202,7 @@ impl Root {
         for k in &self.keys {
             key_scheme(k)?;
         }
-        let ids: Vec<KeyId> = self.keys.iter().map(|k| key_id(k)).collect();
+        let ids = self.key_ids();
         for (i, a) in ids.iter().enumerate() {
             if ids[..i].contains(a) {
                 return Err(bad("lists a key twice"));
@@ -224,13 +250,22 @@ impl Root {
         Ok(())
     }
 
-    /// Format 1 if every key is ML-DSA-65, else format 2.
+    /// SHA-256: format 1 if every key is ML-DSA-65, else format 2.
+    /// SHA-384: format 3. SHA-512: format 4.
     pub fn format(&self) -> u8 {
-        if self.keys.iter().all(|k| k.len() == HYBRID_PUBLIC_BYTES) {
-            FORMAT_1
-        } else {
-            FORMAT_2
+        match self.hash {
+            HashSuite::Sha256 if self.keys.iter().all(|k| k.len() == HYBRID_PUBLIC_BYTES) => {
+                FORMAT_1
+            }
+            HashSuite::Sha256 => FORMAT_2,
+            HashSuite::Sha384 => FORMAT_3,
+            HashSuite::Sha512 => FORMAT_4,
         }
+    }
+
+    /// Whether keys and signatures carry level bytes (every format but 1).
+    fn has_levels(&self) -> bool {
+        self.format() != FORMAT_1
     }
 
     /// The signed bytes (everything before the signature count).
@@ -244,7 +279,7 @@ impl Root {
         out.extend_from_slice(&self.expires.to_be_bytes());
         out.push(self.keys.len() as u8);
         for k in &self.keys {
-            if format == FORMAT_2 {
+            if format != FORMAT_1 {
                 out.push(level_byte(key_scheme(k)?));
             }
             out.extend_from_slice(k);
@@ -268,7 +303,13 @@ impl Root {
     }
 
     pub fn key_ids(&self) -> Vec<KeyId> {
-        self.keys.iter().map(|k| key_id(k)).collect()
+        self.key_ids_in(self.hash)
+    }
+
+    /// The key ids under `suite` (a newer root's, when it is checked
+    /// against this root's keys).
+    fn key_ids_in(&self, suite: HashSuite) -> Vec<KeyId> {
+        self.keys.iter().map(|k| key_id(suite, k)).collect()
     }
 }
 
@@ -303,16 +344,14 @@ impl SignedRoot {
             return Err(bad("is not a strokepack trust root"));
         }
         let format = bytes[3];
-        if format != FORMAT_1 && format != FORMAT_2 {
-            return Err(bad(&format!("has unknown format version {format}")));
-        }
+        let (hash, levels) = format_layout(format)?;
         let mut r = Reader { bytes, at: 4 };
         let version = r.u64()?;
         let expires = r.u64()?;
         let key_count = r.u8()? as usize;
         let mut keys = Vec::with_capacity(key_count.min(MAX_KEYS));
         for _ in 0..key_count.min(MAX_KEYS + 1) {
-            let scheme = if format == FORMAT_2 {
+            let scheme = if levels {
                 level_scheme(r.u8()?)?
             } else {
                 Scheme::Hybrid
@@ -347,6 +386,7 @@ impl SignedRoot {
             threshold,
             root_keys,
             roles,
+            hash,
         };
         let mut out = SignedRoot::new(root)?;
         if out.signed.as_slice() != &bytes[..r.at] {
@@ -357,8 +397,8 @@ impl SignedRoot {
             return Err(bad(&format!("has more than {MAX_SIGNATURES} signatures")));
         }
         for _ in 0..count {
-            let id: KeyId = r.take(32)?.try_into().expect("32 bytes");
-            let scheme = if format == FORMAT_2 {
+            let id = Hash::from_slice(r.take(hash.bytes())?);
+            let scheme = if levels {
                 level_scheme(r.u8()?)?
             } else {
                 Scheme::Hybrid
@@ -376,12 +416,12 @@ impl SignedRoot {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let format_2 = self.root.format() == FORMAT_2;
+        let levels = self.root.has_levels();
         let mut out = self.signed.clone();
         out.push(self.signatures.len() as u8);
         for (id, sig) in &self.signatures {
-            out.extend_from_slice(id);
-            if format_2 {
+            out.extend_from_slice(id.as_bytes());
+            if levels {
                 let scheme = Scheme::hybrid_from_signature_len(sig.len()).expect("checked");
                 out.push(level_byte(scheme));
             }
@@ -402,7 +442,7 @@ impl SignedRoot {
                 "lists only ML-DSA-65 keys, so it can't carry an ML-DSA-87 signature",
             ));
         }
-        let id = key_id(&public);
+        let id = key_id(self.root.hash, &public);
         let at = match self.signatures.binary_search_by(|(k, _)| k.cmp(&id)) {
             Ok(_) => return Err(bad("is already signed by this key")),
             Err(at) => at,
@@ -416,9 +456,10 @@ impl SignedRoot {
     }
 
     /// How many of `by`'s root keys signed this root. A signature by one of
-    /// them that doesn't verify refuses the root.
+    /// them that doesn't verify refuses the root. Signatures are listed by
+    /// key ids under this root's suite, so `by`'s keys are looked up that way.
     fn approvals(&self, by: &SignedRoot) -> Result<usize, PackError> {
-        let ids = by.root.key_ids();
+        let ids = by.root.key_ids_in(self.root.hash);
         let mut count = 0;
         for &k in &by.root.root_keys {
             let id = &ids[k as usize];
@@ -452,6 +493,15 @@ impl SignedRoot {
             return Err(PackError::Rollback(format!(
                 "trust root {} can't follow {}: versions go up one at a time",
                 next.root.version, self.root.version
+            )));
+        }
+        if next.root.hash < self.root.hash {
+            return Err(PackError::Rollback(format!(
+                "trust root {} uses {}, weaker than root {}'s {}",
+                next.root.version,
+                next.root.hash.name(),
+                self.root.version,
+                self.root.hash.name()
             )));
         }
         let n = next.approvals(self)?;
@@ -517,6 +567,7 @@ impl SignedRoot {
 /// root-key keys/root-a.pub
 /// root-key keys/root-b.pub
 /// role planes keys planes.pub prefixes planes/
+/// hash sha384    # optional: sha256 (the default), sha384 or sha512
 /// ```
 ///
 /// `#` starts a comment. Key files are read through `read_key`.
@@ -543,6 +594,7 @@ pub fn root_from_spec(
     };
     let mut root_keys = vec![];
     let mut roles: Vec<Role> = vec![];
+    let mut hash: Option<HashSuite> = None;
     for (n, line) in spec.lines().enumerate() {
         let n = n + 1;
         let line = line.split('#').next().unwrap_or("").trim();
@@ -563,6 +615,15 @@ pub fn root_from_spec(
             ["version", rest @ ..] => number(&mut version, rest)?,
             ["expires-in", rest @ ..] => number(&mut expires_in, rest)?,
             ["threshold", rest @ ..] => number(&mut threshold, rest)?,
+            ["hash", rest @ ..] => {
+                let suite = match rest {
+                    [name] => HashSuite::parse(name).map_err(|e| err(n, &e))?,
+                    _ => return Err(err(n, "expected: hash sha256, sha384 or sha512")),
+                };
+                if hash.replace(suite).is_some() {
+                    return Err(err(n, "given twice"));
+                }
+            }
             ["root-key", path] => {
                 let i = index_of(read_key(path)?, &mut keys)?;
                 if root_keys.contains(&i) {
@@ -622,6 +683,7 @@ pub fn root_from_spec(
             .map_err(|_| bad("threshold is too large"))?,
         root_keys,
         roles,
+        hash: hash.unwrap_or_default(),
     };
     root.validate()?;
     Ok(root)
@@ -667,6 +729,7 @@ mod tests {
                     prefixes: vec![format!("p{i}/")],
                 })
                 .collect(),
+            hash: HashSuite::Sha256,
         }
     }
 
@@ -1047,5 +1110,117 @@ role planes keys p.pub prefixes planes/
         assert_eq!(root.keys[0].len(), HYBRID_87_PUBLIC_BYTES);
         assert_eq!(root.keys[1].len(), HYBRID_PUBLIC_BYTES);
         assert!(key_scheme(&[0u8; 100]).is_err());
+    }
+
+    fn with_hash(mut root: Root, hash: HashSuite) -> Root {
+        root.hash = hash;
+        root
+    }
+
+    #[test]
+    fn every_suite_round_trips_with_its_format_and_key_ids() {
+        let (a, ra) = key();
+        let (_, rr) = key_of(Scheme::Hybrid87);
+        for (hash, format) in [
+            (HashSuite::Sha256, FORMAT_2),
+            (HashSuite::Sha384, FORMAT_3),
+            (HashSuite::Sha512, FORMAT_4),
+        ] {
+            let root = with_hash(root_of(1, 1, &[&ra], &[&rr]), hash);
+            assert_eq!(root.format(), format);
+            let s = signed(root, &[&a]);
+            assert!(
+                s.signatures
+                    .iter()
+                    .all(|(id, _)| id.as_bytes().len() == hash.bytes())
+            );
+            assert_eq!(s.signatures[0].0, key_id(hash, &ra));
+            let bytes = s.to_bytes();
+            assert_eq!(bytes[3], format);
+            let back = SignedRoot::parse(&bytes).unwrap();
+            assert_eq!(back.root.hash, hash);
+            assert_eq!(back.to_bytes(), bytes);
+            back.check_self().unwrap();
+            for i in 0..bytes.len() {
+                let mut bad = bytes.clone();
+                bad[i] ^= 1;
+                let ok = SignedRoot::parse(&bad).and_then(|r| r.check_self());
+                assert!(ok.is_err(), "{hash:?} byte {i}");
+            }
+        }
+        // all-ML-DSA-65 keys: format 1 only under SHA-256
+        let (_, r65) = key();
+        let only65 = |h| with_hash(root_of(1, 1, &[&ra], &[&r65]), h).format();
+        assert_eq!(only65(HashSuite::Sha256), FORMAT_1);
+        assert_eq!(only65(HashSuite::Sha384), FORMAT_3);
+    }
+
+    #[test]
+    fn unknown_formats_are_refused() {
+        let (a, ra) = key();
+        let (_, rr) = key();
+        let bytes = signed(root_of(1, 1, &[&ra], &[&rr]), &[&a]).to_bytes();
+        for f in [0u8, 5, 9, 255] {
+            let mut b = bytes.clone();
+            b[3] = f;
+            let e = SignedRoot::parse(&b).err().expect("refused").to_string();
+            assert!(e.contains("unknown format"), "{f}: {e}");
+        }
+    }
+
+    #[test]
+    fn rotation_can_raise_the_hash_but_never_lower_it() {
+        let (a, ra) = key();
+        let (_, rr) = key();
+        let mk =
+            |version, hash| signed(with_hash(root_of(version, 1, &[&ra], &[&rr]), hash), &[&a]);
+        for from in [HashSuite::Sha256, HashSuite::Sha384, HashSuite::Sha512] {
+            for to in [HashSuite::Sha256, HashSuite::Sha384, HashSuite::Sha512] {
+                let r = mk(1, from).check_successor(&mk(2, to));
+                if to >= from {
+                    r.unwrap_or_else(|e| panic!("{from:?} -> {to:?}: {e}"));
+                } else {
+                    assert!(
+                        matches!(&r, Err(PackError::Rollback(m)) if m.contains("weaker")),
+                        "{from:?} -> {to:?}: {r:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spec_hash_line() {
+        let (_, ra) = key();
+        let (_, rp) = key();
+        let read = |p: &str| {
+            let raw = if p == "a.pub" { &ra } else { &rp };
+            VerifyKey::from_hybrid_bytes(key_scheme(raw)?, raw)
+        };
+        let base = "version 1\nexpires-in 60\nthreshold 1\nroot-key a.pub\nrole r keys p.pub prefixes x/\n";
+        assert_eq!(
+            root_from_spec(base, NOW, &read).unwrap().hash,
+            HashSuite::Sha256
+        );
+        for (line, hash) in [
+            ("hash sha256", HashSuite::Sha256),
+            ("hash sha384", HashSuite::Sha384),
+            ("hash sha512", HashSuite::Sha512),
+        ] {
+            let root = root_from_spec(&format!("{base}{line}\n"), NOW, &read).unwrap();
+            assert_eq!(root.hash, hash);
+        }
+        for bad_line in [
+            "hash",
+            "hash sha1",
+            "hash SHA384",
+            "hash sha384 sha512",
+            "hash sha384\nhash sha384",
+        ] {
+            assert!(
+                root_from_spec(&format!("{base}{bad_line}\n"), NOW, &read).is_err(),
+                "{bad_line}"
+            );
+        }
     }
 }

@@ -1,4 +1,5 @@
-//! Cipher suites (spec §5): id, name and raw keystream bytes.
+//! Cipher suites (spec §5): id, name, hash, tag length and raw keystream
+//! bytes.
 
 use crate::error::{Corruption, Result, SfiError};
 use aes::Aes256;
@@ -37,20 +38,56 @@ impl KeystreamSource for ChaChaStream {
     }
 }
 
+/// The hash a suite uses for HKDF and HMAC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SuiteHash {
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl SuiteHash {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha256",
+            Self::Sha384 => "sha384",
+            Self::Sha512 => "sha512",
+        }
+    }
+
+    /// Digest length in bytes: the tag length and the MAC key length.
+    pub fn bytes(self) -> usize {
+        match self {
+            Self::Sha256 => 32,
+            Self::Sha384 => 48,
+            Self::Sha512 => 64,
+        }
+    }
+}
+
 /// The known cipher suites. Ids are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CipherSuite {
     Aes256Ctr,
     ChaCha20,
+    Aes256CtrSha384,
+    Aes256CtrSha512,
 }
 
 impl CipherSuite {
-    pub const ALL: [CipherSuite; 2] = [CipherSuite::Aes256Ctr, CipherSuite::ChaCha20];
+    pub const ALL: [CipherSuite; 4] = [
+        CipherSuite::Aes256Ctr,
+        CipherSuite::ChaCha20,
+        CipherSuite::Aes256CtrSha384,
+        CipherSuite::Aes256CtrSha512,
+    ];
 
     pub fn id(self) -> u8 {
         match self {
             Self::Aes256Ctr => 1,
             Self::ChaCha20 => 2,
+            Self::Aes256CtrSha384 => 3,
+            Self::Aes256CtrSha512 => 4,
         }
     }
 
@@ -58,6 +95,31 @@ impl CipherSuite {
         match self {
             Self::Aes256Ctr => "aes-256-ctr",
             Self::ChaCha20 => "chacha20",
+            Self::Aes256CtrSha384 => "aes-256-ctr-sha384",
+            Self::Aes256CtrSha512 => "aes-256-ctr-sha512",
+        }
+    }
+
+    /// The hash of HKDF and HMAC.
+    pub fn hash(self) -> SuiteHash {
+        match self {
+            Self::Aes256Ctr | Self::ChaCha20 => SuiteHash::Sha256,
+            Self::Aes256CtrSha384 => SuiteHash::Sha384,
+            Self::Aes256CtrSha512 => SuiteHash::Sha512,
+        }
+    }
+
+    /// The tag length: the full HMAC output, never truncated.
+    pub fn tag_bytes(self) -> usize {
+        self.hash().bytes()
+    }
+
+    /// The HKDF label of the MAC key (after the KDF prefix).
+    pub fn mac_label(self) -> &'static str {
+        match self {
+            Self::Aes256Ctr | Self::ChaCha20 => "mac",
+            Self::Aes256CtrSha384 => "mac/aes-256-ctr-sha384",
+            Self::Aes256CtrSha512 => "mac/aes-256-ctr-sha512",
         }
     }
 
@@ -75,7 +137,7 @@ impl CipherSuite {
     /// The raw keystream for an encryption key and a 12-byte nonce.
     pub fn keystream(self, enc_key: &[u8; 32], nonce: &[u8; 12]) -> Box<dyn KeystreamSource> {
         match self {
-            Self::Aes256Ctr => {
+            Self::Aes256Ctr | Self::Aes256CtrSha384 | Self::Aes256CtrSha512 => {
                 let mut iv = [0u8; 16];
                 iv[..12].copy_from_slice(nonce);
                 Box::new(AesCtrStream(Ctr128BE::<Aes256>::new(

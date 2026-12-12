@@ -26,7 +26,7 @@ final class SealedIndexReader
         if (!is_file($path) || !is_readable($path)) {
             throw SfiException::invalid('index file cannot be read');
         }
-        $max = 6 + 3 + 8 + SurfaceCipher::NONCE_BYTES + intdiv(self::MAX_TRITS + 4, 5) + SurfaceCipher::TAG_BYTES;
+        $max = 6 + 3 + 8 + SurfaceCipher::NONCE_BYTES + intdiv(self::MAX_TRITS + 4, 5) + SurfaceCipher::MAX_TAG_BYTES;
         $size = filesize($path);
         if ($size === false || $size > $max) {
             throw SfiException::notSealedIndex('length does not match the header');
@@ -62,7 +62,8 @@ final class SealedIndexReader
             throw SfiException::notSealedIndex('bad language');
         }
         $header = 6 + $langLen + 8 + SurfaceCipher::NONCE_BYTES;
-        if ($len < $header + SurfaceCipher::TAG_BYTES) {
+        $tagBytes = $suite->tagBytes();
+        if ($len < $header + $tagBytes) {
             throw SfiException::notSealedIndex('too short');
         }
         $language = substr($data, 6, $langLen);
@@ -79,20 +80,20 @@ final class SealedIndexReader
         if ($tritCount > self::MAX_TRITS) {
             throw SfiException::notSealedIndex('stroke stream too long');
         }
-        if ($len !== $header + intdiv($tritCount + 4, 5) + SurfaceCipher::TAG_BYTES) {
+        if ($len !== $header + intdiv($tritCount + 4, 5) + $tagBytes) {
             throw SfiException::notSealedIndex('length does not match the header');
         }
         $nonce = substr($data, $at + 8, SurfaceCipher::NONCE_BYTES);
 
         // --- Tag, in constant time, before any decryption ---
         $cipher = new SurfaceCipher($key, $suite);
-        if (!$cipher->verify(substr($data, 0, -SurfaceCipher::TAG_BYTES), substr($data, -SurfaceCipher::TAG_BYTES))) {
+        if (!$cipher->verify(substr($data, 0, -$tagBytes), substr($data, -$tagBytes))) {
             throw SfiException::damaged();
         }
 
         // --- Decrypt and validate; every failure reports the same message ---
         try {
-            $packed = substr($data, $header, -SurfaceCipher::TAG_BYTES);
+            $packed = substr($data, $header, -$tagBytes);
             $plain = $cipher->decrypt(Trits::unpack($packed, $tritCount), $nonce);
             $index = self::parseStream($plain, $wordCount);
         } catch (SfiException $e) {

@@ -1,10 +1,10 @@
 # Update manifests
 
-An update manifest lets one signature cover a whole batch of packs. A hybrid signature is 3,373 bytes (4,691 with ML-DSA-87), which is often larger than a small encrypted config pack. A manifest lists the SHA-256 hash and release number of each pack and is signed once, so the packs it covers need no signature of their own. This page explains the two manifest forms (a list, and a Merkle tree with one `.spp` proof per pack), the device state file, rollback and freeze protection, and the exact checks a device runs before it installs an update.
+An update manifest lets one signature cover a whole batch of packs. A hybrid signature is 3,373 bytes (4,691 with ML-DSA-87), which is often larger than a small encrypted config pack. A manifest lists the hash (SHA-256, SHA-384 or SHA-512) and release number of each pack and is signed once, so the packs it covers need no signature of their own. This page explains the two manifest forms (a list, and a Merkle tree with one `.spp` proof per pack), the device state file, rollback and freeze protection, and the exact checks a device runs before it installs an update.
 
 ## What a manifest is
 
-A manifest is a signed table. Each row says: "the pack the device installs under this **name** has this **release** and this **SHA-256 hash**". The device verifies the manifest's signature, then accepts a pack only if its bytes hash to the row listed under the name it asked for.
+A manifest is a signed table. Each row says: "the pack the device installs under this **name** has this **release** and this **hash**". The device verifies the manifest's signature, then accepts a pack only if its bytes hash to the row listed under the name it asked for.
 
 Each manifest also carries:
 
@@ -27,9 +27,9 @@ Both forms use the same entries, the same signing keys and the same device check
 ### List manifests
 
 ```text
-"SPM" | format 1 | flags | manifest version u64 BE | expires u64 BE
+"SPM" | format (hash suite) | flags | manifest version u64 BE | expires u64 BE
   | count u16 BE | count x entry | signature
-entry = name length u8 | name | release u64 BE | SHA-256 of the pack (32)
+entry = name length u8 | name | release u64 BE | hash of the pack (H)
 flags: bit 0 = hybrid signature (Ed25519 64 + ML-DSA-65 3309 bytes);
        without it, Ed25519 only. bit 1 (with bit 0) = the ML-DSA half
        is ML-DSA-87 (4627 bytes). Only 0, 1 and 3 are accepted.
@@ -37,21 +37,23 @@ flags: bit 0 = hybrid signature (Ed25519 64 + ML-DSA-65 3309 bytes);
 
 The signature covers every byte before it. Entries are sorted by name.
 
+The format byte is the hash suite: `1` SHA-256 (H = 32), `2` SHA-384 (H = 48) or `3` SHA-512 (H = 64). A manifest takes the suite of its packs (`pack --hash`), so every pack it lists must use the same one. A device refuses a pack whose suite is not its entry's, and with `--min-hash` or a trust root it refuses a manifest whose suite is too weak. See [hash suites](pack-format.md#hash-suites).
+
 ### Merkle manifests (RFC 6962)
 
 In a fleet, each device usually installs one pack. With a list it still has to download every entry. The Merkle form signs only the root of a hash tree over the entries. Each device gets a small proof file holding the signed root, the signature, its own entry and the sibling hashes on the path to the root.
 
 ```text
-root  = "SPR" | format 1 | flags | manifest version u64 | expires u64
-      | count u16 | Merkle root 32                     (55 bytes, signed)
-proof = "SPP" | format 1 | root | signature | index u16 | entry
-      | depth u8 | depth x sibling hash 32
+root  = "SPR" | format (hash suite) | flags | manifest version u64 | expires u64
+      | count u16 | Merkle root H                      (23 + H bytes, signed)
+proof = "SPP" | format (same suite) | root | signature | index u16 | entry
+      | depth u8 | depth x sibling hash H
 ```
 
 The tree is the one from RFC 6962 (Certificate Transparency):
 
-- leaf hash = SHA-256(0x00 ‖ entry)
-- node hash = SHA-256(0x01 ‖ left ‖ right)
+- leaf hash = hash(0x00 ‖ entry)
+- node hash = hash(0x01 ‖ left ‖ right), with the suite's hash
 - a tree of n > 1 leaves splits at k, the largest power of two below n.
 
 The 0x00 and 0x01 prefixes stop a leaf from passing as an inner node. Siblings are listed from the leaf up. A tree of at most 1,024 entries is at most 10 levels deep, so a proof holds at most 10 sibling hashes.
@@ -106,8 +108,8 @@ The signing key can also come from the `STROKEPACK_SIGN_KEY` environment variabl
 A device must remember some facts between updates, or an attacker could replay an old manifest. strokepack keeps them in the **device state file** (`--state`, required with `--manifest`):
 
 ```text
-"SPD" | format 1 | last manifest version u64 BE | time floor u64 BE (Unix s)
-      | SHA-256 of everything before it (32)
+"SPD" | format 2 | last manifest version u64 BE | time floor u64 BE (Unix s)
+      | SHA-384 of everything before it (48)
 ```
 
 - **Last manifest version.** The highest manifest version this device has accepted. Lower versions are refused.
@@ -118,6 +120,7 @@ How the file behaves:
 - A missing file means a fresh device (version 0, no floor).
 - A damaged file (wrong length, wrong magic, checksum mismatch) is refused. It is never treated as a fresh device.
 - Writes are atomic: a temporary file, then a rename. A crash leaves either the old state or the new one.
+- A format-1 file (a SHA-256 checksum, 52 bytes) from an earlier build is still read, and the next update rewrites it as format 2.
 - Both fields only go up.
 
 > The checksum detects damage. It is not a secret MAC. Anyone who can write the device's storage can reset the state file, just as they could replace the strokepack binary. Protect it with filesystem permissions or protected storage.
@@ -158,12 +161,12 @@ Use `--trust <trusted-root>` instead of `--verify-key` to check against a trust 
 
 1. **Load the state.** Missing means fresh; damaged is refused.
 2. **Fix the time.** The device's time is the latest of its clock, the time floor and `--start-time`.
-3. **Read the manifest.** Oversized files are refused before any work.
+3. **Read the manifest.** Oversized files are refused before any work, and so is a hash suite below `--min-hash` or the trust root's suite.
 4. **Choose the keys.** With `--verify-key`, that one key. With `--trust`, the trusted root must be signed by its own threshold, unexpired and expire at most 3 years ahead; then the keys of every role that covers `--name` are candidates. No covering role means refusal.
 5. **Check the signature first.** Nothing after the signed part is read until the signature verifies. A hybrid key accepts only a signature of its own ML-DSA level: it refuses an Ed25519-only manifest (no downgrade), an ML-DSA-87 key refuses an ML-DSA-65 manifest, and an ML-DSA-65 key refuses an ML-DSA-87 one. Each signature type has its own ML-DSA context string (`strokepack/manifest/v1`, `strokepack/merkle-root/v1`), so a pack or trust-root signature can't pass as a manifest signature.
 6. **Parse strictly.** Exact counts, names in strictly ascending order, no repeated hash, no trailing bytes. For a Merkle proof: the index is in range, the proof has exactly the leaf's depth, and the entry and siblings rebuild the signed root exactly.
 7. **Check expiry, lifetime and version** against the device's time and the stored minimum.
-8. **Match the pack.** The name must be listed, the pack's SHA-256 must equal the entry's hash, its header release must equal the entry's release, and the release must be at least `--min-release`. This stops mix-and-match: a genuine pack listed under another name is refused.
+8. **Match the pack.** The name must be listed, the pack must use the manifest's hash suite and its hash must equal the entry's, its header release must equal the entry's release, and the release must be at least `--min-release`. This stops mix-and-match: a genuine pack listed under another name is refused.
 9. **Check any pack signature.** If the pack also carries its own signature, it must verify under the same key.
 10. **Decrypt and decompress.** AES-256-GCM authenticates the header and ciphertext.
 11. **Save the state**, then **write the output** atomically.
@@ -186,7 +189,7 @@ The manifest and Merkle checks are modelled in Lean 4. See [proofs.md](proofs.md
 - `formal/Formal/Manifest.lean`: entries and the state file round-trip and are canonical; a pack is accepted only under its listed name, hash and release (`authorize_sound`, and `authorize_genuine` with a collision-resistant hash); an accepted manifest was signed, unexpired, within the lifetime and not older than the stored version (`accept_sound`); accepted versions never go down (`accepted_versions_monotone`); a time floor never revives an expired manifest (`floor_never_revives`, `floor_bounded`).
 - `formal/Formal/Merkle.lean` mirrors `merkle.rs` function by function. Every honest proof verifies (`verify_complete`). If node hashing has no collisions, a proof that rebuilds the root has an in-range index and the publisher's path (`verify_sound`). With collision-free leaf hashing too, the accepted entry is the one the publisher listed at that position (`proof_gives_listed_entry`).
 
-Signatures are an input to these proofs, not something they prove. SHA-256 is an abstract function, assumed collision-free only where a theorem says so. The Rust code is tested against the same cases, but the proofs are about the model, not the compiled program.
+Signatures are an input to these proofs, not something they prove. The hash is an abstract function, assumed collision-free only where a theorem says so. The Rust code is tested against the same cases, but the proofs are about the model, not the compiled program.
 
 ## See also
 

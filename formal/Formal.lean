@@ -8,3 +8,4 @@ import Formal.Blocks
 import Formal.Merkle
 import Formal.Trust
 import Formal.Schemes
+import Formal.Hashes

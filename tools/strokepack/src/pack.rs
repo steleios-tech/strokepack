@@ -1,6 +1,10 @@
 //! The pack format and the pack/unpack pipeline.
 //!
-//! bytes = "SPK" | version 1 | flags | [release u64 BE] | [encryption header] | payload
+//! bytes = "SPK" | version | flags | [release u64 BE] | [encryption header] | payload
+//! version: the hash suite (see `hash`): 1 = SHA-256, 2 = SHA-384,
+//! 3 = SHA-512. It selects the passphrase key derivation (PBKDF2-HMAC with
+//! that hash) and the hash of a delta payload, and it is authenticated like
+//! the rest of the header, so it can't be changed to weaken either.
 //! encryption header, passphrase: iterations u32 BE | salt 16 | iv 12
 //! encryption header, key file:   iv 12   (random key, so no slow derivation)
 //! flags: bit 0 = compressed, bit 1 = encrypted, bit 2 = delta (the payload
@@ -9,8 +13,8 @@
 //! release number follows the flags; it is part of the authenticated header,
 //! so it can't be edited, and lets a runner refuse older packs), bit 5 =
 //! signed, bit 6 = hybrid signature, bit 7 = its ML-DSA half is ML-DSA-87
-//! (see `SIGNED`, `HYBRID`, `ML_DSA_87`). Packs without bits 2-7 are
-//! byte-for-byte what earlier builds wrote. When encrypted, everything
+//! (see `SIGNED`, `HYBRID`, `ML_DSA_87`). Version-1 packs without bits 2-7
+//! are byte-for-byte what earlier builds wrote. When encrypted, everything
 //! before the payload is authenticated (AES-GCM associated data).
 //! The whole thing is then written as strokes, 6 per byte.
 
@@ -21,12 +25,12 @@ use crate::cipher::{
 use crate::compress::Compressor;
 use crate::delta;
 use crate::error::PackError;
+use crate::hash::HashSuite;
 use crate::signing::{Scheme, SignKey, VerifyKey};
 use crate::strokes::{STROKES_PER_BYTE, StrokeCodec};
 use std::time::{Duration, Instant};
 
 const MAGIC: &[u8; 3] = b"SPK";
-const VERSION: u8 = 1;
 const COMPRESSED: u8 = 0b01;
 const ENCRYPTED: u8 = 0b10;
 const DELTA: u8 = 0b100;
@@ -129,6 +133,10 @@ pub struct Packer<'a> {
     pub signer: Option<&'a SignKey>,
     /// When set, only packs signed by this key are unpacked (devices).
     pub verifier: Option<&'a VerifyKey>,
+    /// The hash suite of packs made (their version byte).
+    pub suite: HashSuite,
+    /// Packs of a weaker suite are refused on unpack.
+    pub min_suite: HashSuite,
 }
 
 impl Packer<'_> {
@@ -160,7 +168,7 @@ impl Packer<'_> {
         let data = match base {
             Some(b) => {
                 flags |= DELTA;
-                diffed = delta::diff(b, data);
+                diffed = delta::diff(self.suite, b, data);
                 if diffed.len() > MAX_FILE_BYTES {
                     return Err(PackError::TooLarge(MAX_FILE_BYTES));
                 }
@@ -191,7 +199,7 @@ impl Packer<'_> {
                 header.extend_from_slice(&opts.release.to_be_bytes());
             }
         };
-        let mut header = vec![MAGIC[0], MAGIC[1], MAGIC[2], VERSION];
+        let mut header = vec![MAGIC[0], MAGIC[1], MAGIC[2], self.suite.version()];
         let payload = if opts.encrypt {
             flags |= ENCRYPTED;
             let secret = secret.ok_or_else(|| PackError::Passphrase("required".into()))?;
@@ -204,7 +212,9 @@ impl Packer<'_> {
                     header.extend_from_slice(&self.iterations.to_be_bytes());
                     header.extend_from_slice(&salt);
                     let start = Instant::now();
-                    derived = self.deriver.derive(pass, &salt, self.iterations)?;
+                    derived = self
+                        .deriver
+                        .derive(self.suite, pass, &salt, self.iterations)?;
                     t.key = start.elapsed();
                     &derived
                 }
@@ -295,9 +305,20 @@ impl Packer<'_> {
         }
     }
 
-    /// Whether these bytes start like a pack ("SPK", version 1, flags).
+    /// Whether these bytes start like a pack ("SPK", a known version, flags).
+    #[cfg(test)]
     pub fn is_pack(bytes: &[u8]) -> bool {
-        bytes.len() >= 5 && &bytes[..3] == MAGIC && bytes[3] == VERSION
+        Self::suite_of(bytes).is_some()
+    }
+
+    /// The hash suite these pack bytes name. Only trustworthy after the pack
+    /// has been unpacked successfully, which authenticates the header.
+    pub fn suite_of(bytes: &[u8]) -> Option<HashSuite> {
+        if bytes.len() >= 5 && &bytes[..3] == MAGIC {
+            HashSuite::of_version(bytes[3])
+        } else {
+            None
+        }
     }
 
     /// Whether these pack bytes carry a signature.
@@ -334,9 +355,10 @@ impl Packer<'_> {
         if bytes.len() < 5 || &bytes[..3] != MAGIC {
             return Err(PackError::Format("missing SPK header".into()));
         }
-        if bytes[3] != VERSION {
-            return Err(PackError::Format(format!("unknown version {}", bytes[3])));
-        }
+        let suite = HashSuite::of_version(bytes[3])
+            .ok_or_else(|| PackError::Format(format!("unknown version {}", bytes[3])))?;
+        // Before any other work: a pack below the required suite is refused.
+        suite.at_least(self.min_suite, "pack")?;
         let flags = bytes[4];
         // Every bit of the flags byte has a meaning (KNOWN_FLAGS is 0xff);
         // combinations that mean nothing are refused where they are read.
@@ -408,7 +430,7 @@ impl Packer<'_> {
                     }
                     let salt = &header[at + 4..at + 4 + SALT_BYTES];
                     let start = Instant::now();
-                    derived = self.deriver.derive(pass, salt, iterations)?;
+                    derived = self.deriver.derive(suite, pass, salt, iterations)?;
                     t.key = start.elapsed();
                     &derived
                 }
@@ -444,7 +466,7 @@ impl Packer<'_> {
             PackError::WrongBase("this is a delta pack: give its base with --base".into())
         })?;
         let start = Instant::now();
-        let data = delta::apply(base, &data, MAX_FILE_BYTES)?;
+        let data = delta::apply(suite, base, &data, MAX_FILE_BYTES)?;
         t.delta = start.elapsed();
         Ok((data, t))
     }
@@ -457,7 +479,7 @@ pub fn default_iterations() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cipher::{AesGcm, Key, Pbkdf2Sha256};
+    use crate::cipher::{AesGcm, Key, Pbkdf2};
     use crate::compress::Gzip;
     use crate::strokes::ByteStrokes;
 
@@ -467,12 +489,14 @@ mod tests {
         Packer {
             codec: &ByteStrokes,
             compressor: gz,
-            deriver: &Pbkdf2Sha256,
+            deriver: &Pbkdf2,
             sealer: &AesGcm,
             iterations: 1000,
             min_iterations: 1000,
             signer: None,
             verifier: None,
+            suite: HashSuite::Sha256,
+            min_suite: HashSuite::Sha256,
         }
     }
 
@@ -634,7 +658,7 @@ mod tests {
             Err(PackError::Format(_))
         ));
         assert!(matches!(
-            p.unpack(&enc(b"SPK\x02\x00"), None),
+            p.unpack(&enc(b"SPK\x04\x00"), None),
             Err(PackError::Format(_))
         ));
         assert!(matches!(
@@ -1473,5 +1497,148 @@ mod tests {
         let mut bad = bytes.clone();
         bad[bytes.len() - 4627 - 1] ^= 1; // last byte of the Ed25519 half
         assert!(device.unpack_bytes(&bad, Some(Secret::Key(&key))).is_err());
+    }
+
+    fn suite_packer(gz: &Gzip, suite: HashSuite) -> Packer<'_> {
+        Packer {
+            suite,
+            min_suite: suite,
+            ..packer(gz)
+        }
+    }
+
+    #[test]
+    fn every_suite_round_trips_every_option() {
+        let gz = Gzip::default();
+        let data = b"suite test\n\x00\xff".repeat(20);
+        for suite in HashSuite::ALL {
+            let p = suite_packer(&gz, suite);
+            for opts in all_options() {
+                let (strokes, _) = p.pack(&data, opts, Some(PASS.into())).unwrap();
+                let bytes = ByteStrokes.decode(&strokes, MAX_PACK_BYTES).unwrap();
+                assert_eq!(bytes[3], suite.version(), "{suite:?} {opts:?}");
+                assert_eq!(Packer::suite_of(&bytes), Some(suite));
+                assert!(Packer::is_pack(&bytes));
+                let (back, _) = p.unpack(&strokes, Some(PASS.into())).unwrap();
+                assert_eq!(back, data, "{suite:?} {opts:?}");
+            }
+            // key files and deltas too
+            let key = Key::generate().unwrap();
+            let base = b"line one\nline two\n".repeat(50);
+            let new = [base.as_slice(), b"line three\n"].concat();
+            let (s, _) = p
+                .pack_with_base(&new, Some(&base), keyed_opts(), Some(Secret::Key(&key)))
+                .unwrap();
+            let (back, _) = p
+                .unpack_with_base(&s, Some(&base), Some(Secret::Key(&key)))
+                .unwrap();
+            assert_eq!(back, new, "{suite:?} keyed delta");
+        }
+    }
+
+    #[test]
+    fn sha256_packs_are_unchanged() {
+        // version 1 is what earlier builds wrote: "SPK" 1 flags payload
+        let gz = Gzip::default();
+        let opts = Options {
+            compress: false,
+            encrypt: false,
+            release: 0,
+        };
+        let (s, _) = packer(&gz).pack(b"hi", opts, None).unwrap();
+        let bytes = ByteStrokes.decode(&s, MAX_PACK_BYTES).unwrap();
+        assert_eq!(bytes, b"SPK\x01\x00hi");
+    }
+
+    #[test]
+    fn a_minimum_suite_refuses_weaker_packs_first() {
+        let gz = Gzip::default();
+        for made in HashSuite::ALL {
+            let (s, _) = suite_packer(&gz, made)
+                .pack(b"x", enc(), Some(PASS.into()))
+                .unwrap();
+            for min in HashSuite::ALL {
+                let device = Packer {
+                    min_suite: min,
+                    ..packer(&gz)
+                };
+                // no passphrase given: a refusal must come from the suite
+                // check, before any key derivation
+                let r = device.unpack(&s, None);
+                if made >= min {
+                    assert!(
+                        matches!(r, Err(PackError::Passphrase(_))),
+                        "{made:?} >= {min:?}"
+                    );
+                    assert!(device.unpack(&s, Some(PASS.into())).is_ok());
+                } else {
+                    assert!(
+                        matches!(&r, Err(PackError::Format(m)) if m.contains("pack uses")),
+                        "{made:?} < {min:?}: {r:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_version_byte_cannot_be_changed() {
+        let gz = Gzip::default();
+        let key = Key::generate().unwrap();
+        let (sk, vk) = signed_pair();
+        for made in HashSuite::ALL {
+            let p = suite_packer(&gz, made);
+            let signer = Packer {
+                signer: Some(&sk),
+                ..suite_packer(&gz, made)
+            };
+            let (pass, _) = p.pack(b"secret", enc(), Some(PASS.into())).unwrap();
+            let (keyed, _) = p
+                .pack(b"secret", keyed_opts(), Some(Secret::Key(&key)))
+                .unwrap();
+            let (signed, _) = signer.pack(b"public", Options::default(), None).unwrap();
+            for to in HashSuite::ALL.into_iter().filter(|&t| t != made) {
+                let device = Packer {
+                    verifier: Some(&vk),
+                    ..suite_packer(&gz, HashSuite::Sha256)
+                };
+                let open = suite_packer(&gz, HashSuite::Sha256);
+                let relabel = |s: &[u8]| {
+                    let mut b = ByteStrokes.decode(s, MAX_PACK_BYTES).unwrap();
+                    b[3] = to.version();
+                    b
+                };
+                // passphrase: another PRF derives another key; keyed: the
+                // header is AES-GCM associated data; signed: it is signed
+                assert!(matches!(
+                    open.unpack_bytes(&relabel(&pass), Some(PASS.into())),
+                    Err(PackError::DecryptFailed)
+                ));
+                assert!(matches!(
+                    open.unpack_bytes(&relabel(&keyed), Some(Secret::Key(&key))),
+                    Err(PackError::DecryptFailed)
+                ));
+                assert!(matches!(
+                    device.unpack_bytes(&relabel(&signed), None),
+                    Err(PackError::Signature(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_versions_are_refused() {
+        let gz = Gzip::default();
+        let p = packer(&gz);
+        for v in [0u8, 4, 9, 255] {
+            let bytes = [b"SPK".as_slice(), &[v, 0], b"data"].concat();
+            assert!(!Packer::is_pack(&bytes));
+            assert_eq!(Packer::suite_of(&bytes), None);
+            let r = p.unpack_bytes(&bytes, None);
+            assert!(
+                matches!(&r, Err(PackError::Format(m)) if m.contains("unknown version")),
+                "{v}: {r:?}"
+            );
+        }
     }
 }

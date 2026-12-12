@@ -8,6 +8,7 @@ import { ValidationError } from "../../domain/validation.ts";
 import {
 	type CipherSuite,
 	DEFAULT_SUITE,
+	type SuiteHash,
 	type SuiteName,
 	suiteByName,
 } from "./CipherSuites.ts";
@@ -15,7 +16,8 @@ import { BYTE_STATES, TRITS_PER_BYTE } from "./Trits.ts";
 
 export const KEY_BYTES = 32;
 export const NONCE_BYTES = 12;
-export const TAG_BYTES = 32;
+/** The longest tag of any suite (HMAC-SHA512). */
+export const MAX_TAG_BYTES = 64;
 /** Largest key file read: 64 hex characters plus a line ending, with room. */
 export const MAX_KEY_FILE_BYTES = 128;
 /** Keystream chunk generated at a time. */
@@ -52,28 +54,52 @@ export function parseKeyFile(text: Uint8Array): Uint8Array {
  *    default, or AES-256-CTR), read as base-3 digits by rejection sampling
  *    (bytes >= 243 are skipped), so every secret stroke is exactly uniform:
  *    a one-time pad in base 3 for as long as a nonce is never reused;
- *  - integrity: HMAC-SHA256 over the header and the ciphertext
- *    (encrypt-then-MAC), checked in constant time before anything is
- *    decrypted;
- *  - keys: separate encryption and MAC keys from HKDF-SHA256, so the master
- *    key is never used directly; the encryption key also depends on the
- *    suite, so the two ciphers never share a key.
+ *  - integrity: HMAC over the header and the ciphertext (encrypt-then-MAC)
+ *    with the suite's hash (SHA-256, SHA-384 or SHA-512), checked in
+ *    constant time before anything is decrypted;
+ *  - keys: separate encryption and MAC keys from HKDF with the suite's hash,
+ *    so the master key is never used directly; the encryption key always
+ *    depends on the suite, so no two suites share a key.
  * Geometric twists keep distances and are not used for secrecy (formal/
  * Twists.lean: key_recovered).
  */
 export const KDF_LABEL = "lang-sphere/surface-cipher/v2";
 
-/** HKDF-SHA256 (no salt) of the master key under one label. */
-export function subKey(masterKey: Uint8Array, label: string): Uint8Array {
+/**
+ * HKDF (no salt) of the master key under one label: SHA-256 and 32 bytes
+ * unless the suite says otherwise.
+ */
+export function subKey(
+	masterKey: Uint8Array,
+	label: string,
+	hash: SuiteHash = "sha256",
+	length: number = KEY_BYTES,
+): Uint8Array {
 	return new Uint8Array(
 		hkdfSync(
-			"sha256",
+			hash,
 			masterKey,
 			new Uint8Array(0),
 			`${KDF_LABEL}/${label}`,
-			KEY_BYTES,
+			length,
 		),
 	);
+}
+
+/** The MAC key of a suite: as long as its tag (32, 48 or 64 bytes). */
+export function macKeyOf(
+	masterKey: Uint8Array,
+	suite: CipherSuite,
+): Uint8Array {
+	return subKey(masterKey, suite.macLabel, suite.hash, suite.tagBytes);
+}
+
+/** The encryption key of a suite: always 32 bytes (AES-256 or ChaCha20). */
+export function encKeyOf(
+	masterKey: Uint8Array,
+	suite: CipherSuite,
+): Uint8Array {
+	return subKey(masterKey, `enc/${suite.name}`, suite.hash, KEY_BYTES);
 }
 
 export class SurfaceCipher {
@@ -88,8 +114,8 @@ export class SurfaceCipher {
 		}
 		this.suite = suiteByName(suite);
 		this.masterKey = Uint8Array.from(masterKey);
-		this.encKey = subKey(masterKey, `enc/${this.suite.name}`);
-		this.macKey = subKey(masterKey, "mac");
+		this.encKey = encKeyOf(masterKey, this.suite);
+		this.macKey = macKeyOf(masterKey, this.suite);
 	}
 
 	/** The same key with another suite (e.g. the one a file was sealed with). */
@@ -150,13 +176,13 @@ export class SurfaceCipher {
 
 	tag(data: Uint8Array): Uint8Array {
 		return Uint8Array.from(
-			createHmac("sha256", this.macKey).update(data).digest(),
+			createHmac(this.suite.hash, this.macKey).update(data).digest(),
 		);
 	}
 
 	/** Constant-time tag check. */
 	verify(data: Uint8Array, tag: Uint8Array): boolean {
-		if (tag.length !== TAG_BYTES) return false;
+		if (tag.length !== this.suite.tagBytes) return false;
 		return timingSafeEqual(this.tag(data), tag);
 	}
 }

@@ -18,7 +18,8 @@ import { tritsToStrokes } from "../services/flat/Trits.ts";
 import { parseWordList, verifySha256 } from "../services/WordListParser.ts";
 
 // Usage (the key file comes from FLAT_INDEX_KEY_FILE, never the command line):
-//   bun run flat build <out.sfi> [--cipher chacha20|aes-256-ctr]
+//   bun run flat build <out.sfi> [--cipher <suite>]   chacha20, aes-256-ctr,
+//                                          aes-256-ctr-sha384 or -sha512
 //                                          seal the configured word list
 //                                          (default chacha20; search reads
 //                                          the cipher from the file)

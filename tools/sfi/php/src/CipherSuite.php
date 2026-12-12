@@ -12,15 +12,57 @@ enum CipherSuite: int
 {
     case Aes256Ctr = 1;
     case ChaCha20 = 2;
+    case Aes256CtrSha384 = 3;
+    case Aes256CtrSha512 = 4;
 
     /** ChaCha20: RFC 8439 block counter is 32 bits; stop at 2^32 blocks. */
     private const MAX_BLOCKS = 4294967296;
 
-    /** Name used in the HKDF info string and in openssl. */
+    /** Name used in the HKDF info string. */
     public function suiteName(): string
     {
         return match ($this) {
             self::Aes256Ctr => 'aes-256-ctr',
+            self::ChaCha20 => 'chacha20',
+            self::Aes256CtrSha384 => 'aes-256-ctr-sha384',
+            self::Aes256CtrSha512 => 'aes-256-ctr-sha512',
+        };
+    }
+
+    /** The hash of HKDF and HMAC, as hash_hkdf()/hash_hmac() name it. */
+    public function hash(): string
+    {
+        return match ($this) {
+            self::Aes256Ctr, self::ChaCha20 => 'sha256',
+            self::Aes256CtrSha384 => 'sha384',
+            self::Aes256CtrSha512 => 'sha512',
+        };
+    }
+
+    /** Tag length: the full HMAC output, never truncated (also the MAC key length). */
+    public function tagBytes(): int
+    {
+        return match ($this) {
+            self::Aes256Ctr, self::ChaCha20 => 32,
+            self::Aes256CtrSha384 => 48,
+            self::Aes256CtrSha512 => 64,
+        };
+    }
+
+    /** HKDF label of the MAC key (after KDF_LABEL). */
+    public function macLabel(): string
+    {
+        return match ($this) {
+            self::Aes256Ctr, self::ChaCha20 => 'mac',
+            self::Aes256CtrSha384, self::Aes256CtrSha512 => 'mac/' . $this->suiteName(),
+        };
+    }
+
+    /** The keystream cipher's name in openssl. */
+    private function opensslName(): string
+    {
+        return match ($this) {
+            self::Aes256Ctr, self::Aes256CtrSha384, self::Aes256CtrSha512 => 'aes-256-ctr',
             self::ChaCha20 => 'chacha20',
         };
     }
@@ -39,7 +81,7 @@ enum CipherSuite: int
     private function blockBytes(): int
     {
         return match ($this) {
-            self::Aes256Ctr => 16,
+            self::Aes256Ctr, self::Aes256CtrSha384, self::Aes256CtrSha512 => 16,
             self::ChaCha20 => 64,
         };
     }
@@ -75,19 +117,19 @@ enum CipherSuite: int
         }
         $iv = match ($this) {
             // Counter block = nonce || 32-bit big-endian counter.
-            self::Aes256Ctr => $nonce . pack('N', $firstBlock),
+            self::Aes256Ctr, self::Aes256CtrSha384, self::Aes256CtrSha512 => $nonce . pack('N', $firstBlock),
             // OpenSSL's chacha20 IV: 32-bit little-endian counter || 96-bit nonce.
             self::ChaCha20 => pack('V', $firstBlock) . $nonce,
         };
         $out = openssl_encrypt(
             str_repeat("\0", $length),
-            $this->suiteName(),
+            $this->opensslName(),
             $key,
             OPENSSL_RAW_DATA,
             $iv,
         );
         if (!is_string($out) || strlen($out) !== $length) {
-            throw SfiException::invalid('cipher ' . $this->suiteName() . ' is not available in openssl');
+            throw SfiException::invalid('cipher ' . $this->opensslName() . ' is not available in openssl');
         }
         return $out;
     }

@@ -7,11 +7,13 @@ This is the complete reference for the `strokepack` command-line tool: every com
 ```text
 strokepack pack        <in> <out.spk> [--encrypt] [--no-compress] [--packed] [--force]
                        [--base <full.spk>] [--release <n>] [--key-file <path>] [--sign-key <path>]
+                       [--hash sha256|sha384|sha512]
 strokepack unpack      <in.spk> <out|-> [--force] [--base <full.spk>] [--min-release <n>]
-                       [--key-file <path>] [--verify-key <path>]
+                       [--key-file <path>] [--verify-key <path>] [--min-hash <suite>]
 strokepack unpack      <in.spk> <out|-> --manifest <m> --name <name> --state <device.state>
                        [--verify-key <path> | --trust <root.spt>] [--start-time <time>]
                        [--min-manifest-version <n>] [--min-release <n>] [--key-file <path>] [--force]
+                       [--min-hash <suite>]
 strokepack bench       <file> [--encrypt] [--no-compress] [--packed] [--key-file <path>]
 strokepack convert     <in.spk> <out.spk> [--packed] [--force]
 strokepack keygen      <key-file>
@@ -81,6 +83,7 @@ Exceeding a size limit fails with exit 14.
 ```text
 strokepack pack <in> <out.spk> [--encrypt] [--no-compress] [--packed] [--force]
                 [--base <full.spk>] [--release <n>] [--key-file <path>] [--sign-key <path>]
+                [--hash sha256|sha384|sha512]
 ```
 
 Reads `<in>` (any file up to 64 MiB) and writes it as a stroke pack. The pipeline is: delta against a base (optional), then gzip, then AES-256-GCM (optional), then signature (optional), then strokes.
@@ -95,13 +98,14 @@ Reads `<in>` (any file up to 64 MiB) and writes it as a stroke pack. The pipelin
 | `--release <n>` | Write release number `n` into the header. Needs `--encrypt`, because only an encrypted header is tamper-proof. Devices use it to refuse older packs. |
 | `--key-file <path>` | Encryption key file. Overrides `STROKEPACK_KEY_FILE`. |
 | `--sign-key <path>` | Sign the pack with this private key. Overrides `STROKEPACK_SIGN_KEY`. A hybrid key makes a hybrid signature. |
+| `--hash <suite>` | The pack's hash suite: `sha256` (default), `sha384` or `sha512`. It sets the hashes in a delta, the PBKDF2 hash of a passphrase key, and the hash any manifest uses for this pack. A delta pack hashes its base's content with its own suite, so the base pack may use any suite. See [hash suites](pack-format.md#hash-suites). |
 
 ```bash
 strokepack pack app.toml app.spk --encrypt --release 7 \
   --key-file ./keys/release.key --sign-key ./keys/release.sign
 ```
 
-Success log fields: `form`, `in_bytes`, `out_bytes`, `compressed`, `encrypted`, `key_file`, `delta`, `signed`, `signature_scheme`, and stage timings in milliseconds.
+Success log fields: `form`, `hash`, `in_bytes`, `out_bytes`, `compressed`, `encrypted`, `key_file`, `delta`, `signed`, `signature_scheme`, and stage timings in milliseconds.
 
 **Exit codes:** 0 success; 2 usage; 10 the base pack is damaged or its secret is wrong; 11 no usable secret, or a key file (encryption or signing) that can't be read or is not valid; 13 the base is a delta or doesn't fit; 14 input too large; 15 file missing or output exists; 1 internal.
 
@@ -109,7 +113,7 @@ Success log fields: `form`, `in_bytes`, `out_bytes`, `compressed`, `encrypted`, 
 
 ```text
 strokepack unpack <in.spk> <out|-> [--force] [--base <full.spk>] [--min-release <n>]
-                  [--key-file <path>] [--verify-key <path>]
+                  [--key-file <path>] [--verify-key <path>] [--min-hash <suite>]
 ```
 
 Reads a pack in either stroke form, checks it and writes the original file to `<out>`, or to stdout with `-`. The checks run in this order: signature (before any decryption), then decryption and authentication, then decompression (capped at 64 MiB, with no trailing data allowed), then the delta.
@@ -121,6 +125,7 @@ Reads a pack in either stroke form, checks it and writes the original file to `<
 | `--min-release <n>` | Refuse a pack whose release is below `n` (rollback protection). The pack must be encrypted, because an unencrypted release can't be trusted. |
 | `--key-file <path>` | Encryption key file. Overrides `STROKEPACK_KEY_FILE`. |
 | `--verify-key <path>` | Accept only packs signed by this key. Overrides `STROKEPACK_VERIFY_KEY`. |
+| `--min-hash <suite>` | Refuse a pack whose hash suite is weaker than `sha256`, `sha384` or `sha512`. Checked first, before the signature or any key derivation. Default `sha256` (every suite). |
 
 How a verify key treats signatures:
 
@@ -150,6 +155,7 @@ Success log fields: `out_bytes`, `release`, `signature` (`verified`, `unchecked`
 strokepack unpack <in.spk> <out|-> --manifest <m> --name <name> --state <device.state>
                   [--verify-key <path> | --trust <root.spt>] [--start-time <time>]
                   [--min-manifest-version <n>] [--min-release <n>] [--key-file <path>] [--force]
+                  [--min-hash <suite>]
 ```
 
 Installs a pack that a signed manifest covers, as a device would. The pack itself needs no signature. strokepack checks the manifest first: signature, structure, expiry, lifetime and version. Then it accepts the pack only if the manifest lists exactly these bytes under `--name`. If the pack also carries its own signature, that signature must verify against the same key. See [manifests](manifests.md).
@@ -164,6 +170,7 @@ Installs a pack that a signed manifest covers, as a device would. The pack itsel
 | `--start-time <time>` | A trusted time for devices without a reliable clock: Unix seconds, `YYYY-MM-DD` (midnight UTC) or `YYYY-MM-DDTHH:MM:SSZ`. It must be 2026-01-01 or later and before the year 10000. |
 | `--min-manifest-version <n>` | Refuse manifests below `n`, in addition to the version stored in the state file. |
 | `--min-release <n>` | Refuse a listed release below `n`. |
+| `--min-hash <suite>` | Refuse a manifest, proof or pack whose hash suite is weaker. With `--trust`, the trust root's suite is a minimum too, and the stronger of the two applies. |
 
 The device's time is the latest of its clock, `--start-time` and the stored time floor. If that time is before 2026-01-01, the clock counts as unset and every manifest is refused. After a pack is accepted, strokepack saves the new state *before* it writes the output. If the write then fails, the same manifest is still accepted next time, but an older one never is.
 
@@ -251,7 +258,7 @@ strokepack manifest <out> <name>=<pack>... --manifest-version <n> --expires-in <
                     [--merkle] [--packed] [--force] [--sign-key <path>]
 ```
 
-Signs one manifest for a batch of 1 to 1,024 packs. Each entry records the pack's name, its release and the SHA-256 of its decoded bytes. Every pack must have a release number, so it must have been packed with `--encrypt --release <n>`. No encryption key is needed to build the manifest. The signing key comes from `--sign-key` or `STROKEPACK_SIGN_KEY`.
+Signs one manifest for a batch of 1 to 1,024 packs. Each entry records the pack's name, its release and the hash of its decoded bytes. The manifest uses its packs' hash suite, so all the packs must use the same one; a mix is refused (exit 10). Every pack must have a release number, so it must have been packed with `--encrypt --release <n>`. No encryption key is needed to build the manifest. The signing key comes from `--sign-key` or `STROKEPACK_SIGN_KEY`.
 
 | Option | Meaning |
 |---|---|
@@ -270,9 +277,9 @@ strokepack manifest proofs boot.env=boot.spk sensor/config.txt=sensor.spk \
   --manifest-version 5 --expires-in 86400 --merkle --sign-key ./keys/release.sign
 ```
 
-Success log fields: `form`, `entries`, `manifest_version`, `expires`, `signature_scheme`, plus `manifest_bytes`, `out_bytes` and `manifest_sha256` (list form) or `merkle_root`, `proof_out_bytes_min` and `proof_out_bytes_max` (Merkle form).
+Success log fields: `form`, `hash`, `entries`, `manifest_version`, `expires`, `signature_scheme`, plus `manifest_bytes`, `out_bytes` and `manifest_hash` (list form; the manifest's own hash in its suite) or `merkle_root`, `proof_out_bytes_min` and `proof_out_bytes_max` (Merkle form).
 
-**Exit codes:** 0 success; 2 usage (missing version or expiry, lifetime too long, bad `<name>=<pack>`, encryption options); 10 a pack is not a pack, has no release, or a name or hash is duplicated; 11 no signing key or bad key file; 14 too large; 15 file missing or output exists; 18 the clock is unusable.
+**Exit codes:** 0 success; 2 usage (missing version or expiry, lifetime too long, bad `<name>=<pack>`, encryption options); 10 a pack is not a pack, has no release, uses another hash suite than the rest, or a name or hash is duplicated; 11 no signing key or bad key file; 14 too large; 15 file missing or output exists; 18 the clock is unusable.
 
 ## root
 
@@ -290,6 +297,7 @@ root-key ./keys/root-a.pub
 root-key ./keys/root-b.pub
 root-key ./keys/root-c.pub
 role planes keys ./keys/planes.pub prefixes planes/ boot.env
+hash sha384
 ```
 
 | Directive | Meaning |
@@ -298,6 +306,7 @@ role planes keys ./keys/planes.pub prefixes planes/ boot.env
 | `expires-in <seconds>` | Required. Lifetime from now, at most 94,867,200 seconds. |
 | `threshold <n>` | Required. How many root keys must sign: 1 to the number of root keys. |
 | `root-key <pub>` | A root key: a hybrid verify key file. Root keys sign roots only. |
+| `hash <suite>` | Optional. `sha256` (default), `sha384` or `sha512`: the hash of the key ids, and the weakest suite a device accepts for anything verified under this root. A later root may keep or raise it, never lower it. |
 | `role <name> keys <pub>... prefixes <p>...` | A role: its signing keys and the pack names it may sign manifests for. `planes/` covers every name under `planes/`. A name without a trailing `/` covers only itself. |
 
 All keys must be hybrid. There can be at most 16 distinct keys and 16 roles, and each role can have at most 16 prefixes. A root key can't also be a role key, and every key listed must be used. The build machine's clock must read 2026 or later.
@@ -306,7 +315,7 @@ All keys must be hybrid. There can be at most 16 distinct keys and 16 roles, and
 strokepack root root-v1.spt root-v1.spec
 ```
 
-Log fields: `root_version`, `expires`, `threshold`, `root_keys`, `roles`, `key_ids` (SHA-256 of each key, hex) and `signatures` (0).
+Log fields: `hash`, `root_version`, `expires`, `threshold`, `root_keys`, `roles`, `key_ids` (each key's hash in the root's suite, hex) and `signatures` (0).
 
 **Exit codes:** 0 success; 2 usage; 10 bad spec or invalid root; 11 a key file can't be read or is not valid; 15 file missing or output exists; 18 the build clock is not set.
 
@@ -354,4 +363,6 @@ Any problem with the arguments prints a JSON error line and the usage text on st
 - `--manifest` without `--name` or `--state`;
 - `--trust` together with `--verify-key`;
 - `--merkle` with any command other than `manifest`;
+- `--hash` with any command other than `pack`, or `--min-hash` with any command other than `unpack`;
+- a hash suite other than `sha256`, `sha384` or `sha512` (names are lowercase);
 - an empty argument.

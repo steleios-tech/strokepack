@@ -12,7 +12,8 @@ final class SurfaceCipher
 {
     public const KEY_BYTES = 32;
     public const NONCE_BYTES = 12;
-    public const TAG_BYTES = 32;
+    /** The longest tag of any suite (HMAC-SHA512). */
+    public const MAX_TAG_BYTES = 64;
     public const KDF_LABEL = 'lang-sphere/surface-cipher/v2';
 
     private readonly string $encKey;
@@ -23,14 +24,14 @@ final class SurfaceCipher
         if (strlen($key) !== self::KEY_BYTES) {
             throw SfiException::invalid('key must be 32 bytes');
         }
-        $this->encKey = self::subkey($key, 'enc/' . $suite->suiteName());
-        $this->macKey = self::subkey($key, 'mac');
+        $this->encKey = self::subkey($key, $suite->hash(), 'enc/' . $suite->suiteName(), self::KEY_BYTES);
+        $this->macKey = self::subkey($key, $suite->hash(), $suite->macLabel(), $suite->tagBytes());
     }
 
-    /** HKDF-SHA256, empty salt, 32-byte output, info = KDF_LABEL/label. */
-    private static function subkey(#[\SensitiveParameter] string $key, string $label): string
+    /** HKDF with the suite's hash, empty salt, info = KDF_LABEL/label. */
+    private static function subkey(#[\SensitiveParameter] string $key, string $hash, string $label, int $length): string
     {
-        return hash_hkdf('sha256', $key, 32, self::KDF_LABEL . '/' . $label, '');
+        return hash_hkdf($hash, $key, $length, self::KDF_LABEL . '/' . $label, '');
     }
 
     /** The derived encryption key (needed for conformance tests). Never log it. */
@@ -69,11 +70,16 @@ final class SurfaceCipher
         return substr(Trits::expand(substr($accepted, 0, $needBytes)), 0, $count);
     }
 
-    /** Constant-time HMAC-SHA256 check of `$tag` over `$data`. */
+    /** HMAC tag over `$data` with the suite's hash (`tagBytes()` long). */
+    public function tag(string $data): string
+    {
+        return hash_hmac($this->suite->hash(), $data, $this->macKey, true);
+    }
+
+    /** Constant-time check of the full tag of the suite over `$data`. */
     public function verify(string $data, string $tag): bool
     {
-        $good = hash_hmac('sha256', $data, $this->macKey, true);
-        return strlen($tag) === self::TAG_BYTES && hash_equals($good, $tag);
+        return strlen($tag) === $this->suite->tagBytes() && hash_equals($this->tag($data), $tag);
     }
 
     /** p[i] = (c[i] - k[i]) mod 3. */

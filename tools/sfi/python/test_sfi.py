@@ -18,20 +18,32 @@ SUITES = {s["name"]: s for s in VECTORS["suites"]}
 
 
 class Conformance(unittest.TestCase):
-    def test_both_suites_published(self):
-        self.assertEqual(list(SUITES), ["aes-256-ctr", "chacha20"])
+    def test_every_suite_published(self):
+        self.assertEqual(
+            list(SUITES),
+            ["aes-256-ctr", "chacha20", "aes-256-ctr-sha384", "aes-256-ctr-sha512"],
+        )
         self.assertEqual({n: s["id"] for n, s in SUITES.items()}, SUITE_IDS)
+        for name, s in SUITES.items():
+            py = SUITES_PY[s["id"]]
+            self.assertEqual((py.hash, py.tag_bytes), (s["hash"], s["tagBytes"]), name)
+            self.assertEqual(len(bytes.fromhex(s["file"])) > s["tagBytes"], True)
 
     def test_sub_keys(self):
         for name, s in SUITES.items():
             c = SurfaceCipher(KEY, name)
             self.assertEqual(c.enc_key.hex(), s["encKey"], name)
-            self.assertEqual(c.mac_key.hex(), VECTORS["macKey"], name)
+            self.assertEqual(c.mac_key.hex(), s["macKey"], name)
+            self.assertEqual(len(c.mac_key), s["tagBytes"], name)
+        # The SHA-256 suites share the top-level MAC key; the others do not.
+        self.assertEqual(SUITES["chacha20"]["macKey"], VECTORS["macKey"])
+        keys = {s["macKey"] for s in SUITES.values()}
+        self.assertEqual(len(keys), 3)
 
     def test_raw_keystream_bytes(self):
         # OpenSSL's ChaCha20 and AES here, the TypeScript code in the vectors.
         for name, s in SUITES.items():
-            factory = SUITES_PY[s["id"]][1]
+            factory = SUITES_PY[s["id"]].stream
             enc = factory(bytes.fromhex(s["encKey"]), NONCE)
             self.assertEqual(enc.update(bytes(32)).hex(), s["keystreamBytes"], name)
 
@@ -90,7 +102,7 @@ class Conformance(unittest.TestCase):
 
     def test_unknown_suite_and_old_version(self):
         file = bytearray(bytes.fromhex(SUITES["chacha20"]["file"]))
-        for sid in (0, 3, 255):
+        for sid in (0, 5, 255):
             bad = bytearray(file)
             bad[4] = sid
             with self.assertRaisesRegex(SfiError, "unknown cipher suite"):
@@ -101,6 +113,37 @@ class Conformance(unittest.TestCase):
             open_index(bytes(bad), KEY)
         with self.assertRaisesRegex(SfiError, "cipher must be one of"):
             SurfaceCipher(KEY, "rc4")
+
+    def test_relabelled_suite_is_refused(self):
+        # A longer tag changes the expected length; same length fails the tag.
+        for name, s in SUITES.items():
+            file = bytes.fromhex(s["file"])
+            for sid in (1, 2, 3, 4):
+                if sid == s["id"]:
+                    continue
+                bad = bytearray(file)
+                bad[4] = sid
+                with self.assertRaises(SfiError, msg=f"{name} as {sid}"):
+                    open_index(bytes(bad), KEY)
+
+    def test_truncated_or_extended_tag_is_refused(self):
+        for name, s in SUITES.items():
+            file = bytes.fromhex(s["file"])
+            for bad in (file[:-1], file[:-16], file + b"\0", file[: -s["tagBytes"]]):
+                with self.assertRaisesRegex(SfiError, "length does not match|too short"):
+                    open_index(bad, KEY)
+
+    def test_wrong_hash_tag_is_refused(self):
+        # A SHA-512 tag cut to 48 bytes must not pass as a SHA-384 tag.
+        import hashlib
+        import hmac as hm
+
+        s = SUITES["aes-256-ctr-sha384"]
+        file = bytes.fromhex(s["file"])
+        body = file[:-48]
+        forged = body + hm.new(bytes.fromhex(s["macKey"]), body, hashlib.sha512).digest()[:48]
+        with self.assertRaisesRegex(SfiError, "wrong key or damaged"):
+            open_index(forged, KEY)
 
     def test_language_field(self):
         file = bytes.fromhex(SUITES["chacha20"]["file"])

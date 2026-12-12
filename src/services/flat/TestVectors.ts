@@ -1,7 +1,13 @@
 import { SUITE_NAMES, suiteByName } from "./CipherSuites.ts";
 import { FlatWordIndex } from "./FlatWordIndex.ts";
 import { SealedIndexFile } from "./SealedIndexFile.ts";
-import { KDF_LABEL, SurfaceCipher, subKey } from "./SurfaceCipher.ts";
+import {
+	encKeyOf,
+	KDF_LABEL,
+	macKeyOf,
+	SurfaceCipher,
+	subKey,
+} from "./SurfaceCipher.ts";
 
 /**
  * Conformance vectors for the sealed flat index (docs/sfi/README.md). Any
@@ -71,12 +77,15 @@ export function makeVectors() {
 		alphabet: index.alphabet.codePoints,
 		suites: SUITE_NAMES.map((name) => {
 			const suite = suiteByName(name);
-			const encKey = subKey(key, `enc/${name}`);
+			const encKey = encKeyOf(key, suite);
 			const cipher = new SurfaceCipher(key, name);
 			return {
 				name,
 				id: suite.id,
+				hash: suite.hash,
+				tagBytes: suite.tagBytes,
 				encKey: hex(encKey),
+				macKey: hex(macKeyOf(key, suite)),
 				keystreamBytes: hex(suite.open(encKey, nonce).next(32)),
 				keystream: [...cipher.keystream(nonce, 40)].join(""),
 				file: hex(new SealedIndexFile(cipher).seal(index, "en", nonce)),

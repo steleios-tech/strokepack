@@ -1,8 +1,10 @@
 # SFI v2 reader (Rust)
 
 A library crate that opens and searches Sealed Flat Index files
-(`docs/sfi/README.md`). It supports both cipher suites, `aes-256-ctr` (id 1)
-and `chacha20` (id 2), and mirrors the Python reader in `tools/sfi/python`.
+(`docs/sfi/README.md`). It supports all four cipher suites, `aes-256-ctr`
+(id 1), `chacha20` (id 2), `aes-256-ctr-sha384` (id 3) and
+`aes-256-ctr-sha512` (id 4), and mirrors the Python reader in
+`tools/sfi/python`.
 
 ```rust
 let key = sfi::parse_key_file(&std::fs::read("index.key")?)?;
@@ -11,7 +13,8 @@ let hits = opened.index.nearest("cat", 10)?; // Vec<Match { word, m, a }>
 ```
 
 `open_index` checks the header bounds first. It then checks the
-HMAC-SHA256 tag in constant time (`verify_slice`) and decrypts only if the
+HMAC tag of the suite's hash in constant time (`verify_slice`, full length
+only) and decrypts only if the
 tag is good. After decrypting, it validates the whole stroke stream.
 Failures that a reader without the key can trigger are reported as
 `NotSealedIndex(HeaderError)`. Every failure after the header shows the
@@ -56,8 +59,8 @@ All versions are pinned with `=` and `Cargo.lock` is kept.
 | `aes =0.8.4`, `ctr =0.9.2`        | AES-256-CTR keystream (suite 1). `Ctr128BE` with the block `nonce ‖ 00000000`                                                                                                                |
 | `chacha20 =0.9.1`                 | ChaCha20, RFC 8439 / IETF (96-bit nonce, block counter 0) (suite 2)                                                                                                                          |
 | `hkdf =0.12.4`                    | HKDF-SHA256 for the sub-keys                                                                                                                                                                 |
-| `hmac =0.12.1`                    | HMAC-SHA256 tag with constant-time `verify_slice`                                                                                                                                            |
-| `sha2 =0.10.9`                    | SHA-256 for HKDF and HMAC                                                                                                                                                                    |
+| `hmac =0.12.1`                    | HMAC-SHA256/384/512 tag with constant-time `verify_slice`                                                                                                                                    |
+| `sha2 =0.10.9`                    | SHA-256, SHA-384 and SHA-512 for HKDF and HMAC                                                                                                                                               |
 | `unicode-general-category =1.1.0` | std has no API for the Unicode general category, which the language-plane rule (L/M/N) needs. The crate is small, has no dependencies or `unsafe`, is a table lookup and covers Unicode 16.0 |
 | `serde_json =1.0.154` (dev only)  | reads `vectors.json` in the tests                                                                                                                                                            |
 

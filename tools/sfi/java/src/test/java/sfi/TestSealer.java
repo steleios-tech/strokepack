@@ -81,8 +81,8 @@ final class TestSealer {
     static byte[] retag(byte[] file, byte[] key) throws SfiException {
         CipherSuite suite = CipherSuite.byId(file[4] & 0xff).orElseThrow();
         byte[] out = file.clone();
-        int body = out.length - 32;
-        System.arraycopy(new SurfaceCipher(key, suite).tag(out, 0, body), 0, out, body, 32);
+        int body = out.length - suite.tagBytes();
+        System.arraycopy(new SurfaceCipher(key, suite).tag(out, 0, body), 0, out, body, suite.tagBytes());
         return out;
     }
 

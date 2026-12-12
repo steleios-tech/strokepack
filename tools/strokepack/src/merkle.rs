@@ -4,18 +4,22 @@
 //! that installs one pack still downloads all of them (10 KiB for 100). A
 //! Merkle manifest signs only the root of a hash tree over the entries; each
 //! device gets a small proof file with the signed root, its own entry and
-//! the sibling hashes on the way to the root (⌈log2 n⌉ × 32 bytes).
+//! the sibling hashes on the way to the root (⌈log2 n⌉ hashes).
 //!
 //! ```text
-//! root  = "SPR" | 1 | flags | manifest version u64 | expires u64
-//!       | count u16 | Merkle root 32                       (55 bytes, signed)
-//! proof = "SPP" | 1 | root | signature | index u16 | entry
-//!       | depth u8 | depth × sibling hash 32
-//! entry = name length u8 | name | release u64 | SHA-256 of the pack 32
+//! root  = "SPR" | version | flags | manifest version u64 | expires u64
+//!       | count u16 | Merkle root                (55, 71 or 87 bytes, signed)
+//! proof = "SPP" | version | root | signature | index u16 | entry
+//!       | depth u8 | depth × sibling hash
+//! entry = name length u8 | name | release u64 | hash of the pack
 //! ```
 //!
-//! The tree is RFC 6962's (Certificate Transparency): leaf = SHA-256(0x00 ‖
-//! entry), node = SHA-256(0x01 ‖ left ‖ right), and a tree of n > 1 leaves
+//! The version is the hash suite (see `hash`): 1 = SHA-256 (32-byte
+//! hashes), 2 = SHA-384 (48), 3 = SHA-512 (64); the proof and its root
+//! block carry the same one, and every hash in them is of that suite.
+//!
+//! The tree is RFC 6962's (Certificate Transparency): leaf = H(0x00 ‖
+//! entry), node = H(0x01 ‖ left ‖ right), and a tree of n > 1 leaves
 //! splits at k, the largest power of two below n. The prefixes keep a leaf
 //! from passing as a node. Siblings are listed from the leaf up.
 //!
@@ -28,45 +32,50 @@
 //! formal/Formal/Merkle.lean proves the proof check sound and canonical.
 
 use crate::error::PackError;
+pub use crate::hash::Hash;
+use crate::hash::{HashSuite, MAX_HASH_BYTES};
 use crate::manifest::{
-    self, Clock, ENTRY_FIXED_BYTES, Entry, HASH_BYTES, MAX_ENTRIES, MAX_NAME_BYTES, Manifest,
-    Policy, Reader, Verified, scheme_flags, scheme_of_flags,
+    self, Clock, Entry, MAX_ENTRIES, MAX_ENTRY_FIXED_BYTES, MAX_NAME_BYTES, Manifest, Policy,
+    Reader, Verified, scheme_flags, scheme_of_flags,
 };
 use crate::signing::{MAX_SIG_BYTES, Purpose, Scheme, SignKey, VerifyKey};
-use sha2::{Digest, Sha256};
 
 pub const ROOT_MAGIC: &[u8; 3] = b"SPR";
 pub const PROOF_MAGIC: &[u8; 3] = b"SPP";
-const VERSION: u8 = 1;
-/// magic 3 + version 1 + flags 1 + manifest version 8 + expires 8 + count 2 + root 32.
-pub const ROOT_BYTES: usize = 55;
+/// magic 3 + version 1 + flags 1 + manifest version 8 + expires 8 + count 2 + root.
+pub fn root_bytes(suite: HashSuite) -> usize {
+    23 + suite.bytes()
+}
+/// The largest `root_bytes` (SHA-512).
+pub const MAX_ROOT_BYTES: usize = 23 + MAX_HASH_BYTES;
 /// A tree of at most `MAX_ENTRIES` (1024) leaves is at most 10 levels deep.
 pub const MAX_DEPTH: usize = 10;
 pub const MAX_PROOF_BYTES: usize = 4
-    + ROOT_BYTES
+    + MAX_ROOT_BYTES
     + MAX_SIG_BYTES
     + 2
-    + ENTRY_FIXED_BYTES
+    + MAX_ENTRY_FIXED_BYTES
     + MAX_NAME_BYTES
     + 1
-    + MAX_DEPTH * HASH_BYTES;
+    + MAX_DEPTH * MAX_HASH_BYTES;
 
-pub type Hash = [u8; HASH_BYTES];
 /// A pack name and its proof file bytes.
 pub type NamedProof = (String, Vec<u8>);
 
+/// H(0x00 ‖ entry), with the suite of the entry's pack hash.
 pub fn leaf_hash(e: &Entry) -> Hash {
     let mut bytes = vec![0x00];
     e.encode_into(&mut bytes);
-    Sha256::digest(&bytes).into()
+    e.hash.suite().digest(&bytes)
 }
 
+/// H(0x01 ‖ left ‖ right), with the children's suite. Every hash in one
+/// tree is of one suite (a manifest never mixes them, and a proof's
+/// siblings are read at its suite's length).
 pub fn node_hash(left: &Hash, right: &Hash) -> Hash {
-    let mut h = Sha256::new();
-    h.update([0x01]);
-    h.update(left);
-    h.update(right);
-    h.finalize().into()
+    debug_assert_eq!(left.suite(), right.suite());
+    left.suite()
+        .digest_parts(&[&[0x01], left.as_bytes(), right.as_bytes()])
 }
 
 /// The largest power of two strictly below `n` (n ≥ 2).
@@ -124,14 +133,14 @@ pub fn verify_path(i: usize, n: usize, x: Hash, path: &[Hash]) -> Option<Hash> {
 }
 
 fn root_block(m: &Manifest, scheme: Scheme, root: &Hash) -> Vec<u8> {
-    let mut out = Vec::with_capacity(ROOT_BYTES);
+    let mut out = Vec::with_capacity(root_bytes(m.suite()));
     out.extend_from_slice(ROOT_MAGIC);
-    out.push(VERSION);
+    out.push(m.suite().version());
     out.push(scheme_flags(scheme));
     out.extend_from_slice(&m.version.to_be_bytes());
     out.extend_from_slice(&m.expires.to_be_bytes());
     out.extend_from_slice(&(m.entries.len() as u16).to_be_bytes());
-    out.extend_from_slice(root);
+    out.extend_from_slice(root.as_bytes());
     out
 }
 
@@ -150,14 +159,14 @@ pub fn build_proofs(m: &Manifest, key: &SignKey) -> Result<(Hash, Vec<NamedProof
             let siblings = path(i, &leaves);
             let mut out = Vec::new();
             out.extend_from_slice(PROOF_MAGIC);
-            out.push(VERSION);
+            out.push(m.suite().version());
             out.extend_from_slice(&block);
             out.extend_from_slice(&signature);
             out.extend_from_slice(&(i as u16).to_be_bytes());
             e.encode_into(&mut out);
             out.push(siblings.len() as u8);
             for s in &siblings {
-                out.extend_from_slice(s);
+                out.extend_from_slice(s.as_bytes());
             }
             (e.name.clone(), out)
         })
@@ -182,21 +191,23 @@ pub fn verify_proof(
     if bytes.len() > MAX_PROOF_BYTES {
         return Err(PackError::TooLarge(MAX_PROOF_BYTES));
     }
-    if bytes.len() < 4 + ROOT_BYTES || !is_proof(bytes) {
+    if bytes.len() < 4 || !is_proof(bytes) {
         return Err(PackError::Format("not a strokepack manifest proof".into()));
     }
-    if bytes[3] != VERSION {
-        return Err(PackError::Format(format!(
-            "unknown manifest proof version {}",
-            bytes[3]
-        )));
+    let suite = HashSuite::of_version(bytes[3])
+        .ok_or_else(|| PackError::Format(format!("unknown manifest proof version {}", bytes[3])))?;
+    // Before the signature or anything else: a weaker suite is refused.
+    suite.at_least(policy.min_suite, "manifest")?;
+    let root_len = root_bytes(suite);
+    if bytes.len() < 4 + root_len {
+        return Err(PackError::Format("not a strokepack manifest proof".into()));
     }
-    let block = &bytes[4..4 + ROOT_BYTES];
-    if &block[..3] != ROOT_MAGIC || block[3] != VERSION {
+    let block = &bytes[4..4 + root_len];
+    if &block[..3] != ROOT_MAGIC || block[3] != bytes[3] {
         return Err(PackError::Format("not a strokepack manifest root".into()));
     }
     let scheme = scheme_of_flags(block[4])?;
-    let sig_end = 4 + ROOT_BYTES + scheme.signature_bytes();
+    let sig_end = 4 + root_len + scheme.signature_bytes();
     if bytes.len() < sig_end {
         return Err(PackError::Signature(
             "truncated manifest root signature".into(),
@@ -205,7 +216,7 @@ pub fn verify_proof(
     // Signature first: nothing after the root is read until it verifies.
     key.verify_for(
         block,
-        &bytes[4 + ROOT_BYTES..sig_end],
+        &bytes[4 + root_len..sig_end],
         scheme,
         Purpose::MerkleRoot,
     )?;
@@ -217,7 +228,7 @@ pub fn verify_proof(
     let version = r.u64()?;
     let expires = r.u64()?;
     let count = r.u16()? as usize;
-    let signed_root: Hash = r.take(HASH_BYTES)?.try_into().expect("32");
+    let signed_root = Hash::from_slice(r.take(suite.bytes())?);
     if count == 0 || count > MAX_ENTRIES {
         return Err(PackError::Format(format!(
             "a manifest lists 1 to {MAX_ENTRIES} packs"
@@ -226,14 +237,14 @@ pub fn verify_proof(
 
     let mut r = Reader { bytes, at: sig_end };
     let index = r.u16()? as usize;
-    let entry = r.entry()?;
+    let entry = r.entry(suite)?;
     let depth = r.u8()? as usize;
     if depth > MAX_DEPTH {
         return Err(PackError::Format("manifest proof is too deep".into()));
     }
     let mut siblings = Vec::with_capacity(depth);
     for _ in 0..depth {
-        siblings.push(<Hash>::try_from(r.take(HASH_BYTES)?).expect("32"));
+        siblings.push(Hash::from_slice(r.take(suite.bytes())?));
     }
     if r.at != bytes.len() {
         return Err(PackError::Format("trailing bytes after the proof".into()));
@@ -275,18 +286,36 @@ mod tests {
         }
     }
 
+    const ROOT_BYTES: usize = 55;
+
     fn entry(i: usize) -> Entry {
-        let mut hash = [0u8; 32];
+        suite_entry(HashSuite::Sha256, i)
+    }
+
+    fn suite_entry(suite: HashSuite, i: usize) -> Entry {
+        let mut hash = [0u8; MAX_HASH_BYTES];
         hash[..8].copy_from_slice(&(i as u64 + 1).to_be_bytes());
         Entry {
             name: format!("dev/{i:04}"),
             release: i as u64 + 1,
-            hash,
+            hash: Hash::from_slice(&hash[..suite.bytes()]),
         }
     }
 
     fn manifest(n: usize) -> Manifest {
-        Manifest::build(5, NOW + 3600, (0..n).map(entry).collect()).unwrap()
+        suite_manifest(HashSuite::Sha256, n)
+    }
+
+    fn suite_manifest(suite: HashSuite, n: usize) -> Manifest {
+        let entries = (0..n).map(|i| suite_entry(suite, i)).collect();
+        Manifest::build(5, NOW + 3600, entries).unwrap()
+    }
+
+    fn with_min(min: HashSuite) -> Policy {
+        Policy {
+            min_suite: min,
+            ..Policy::default()
+        }
     }
 
     fn keys(scheme: Scheme) -> (SignKey, VerifyKey) {
@@ -318,7 +347,7 @@ mod tests {
     #[test]
     fn rfc6962_shapes() {
         // Hand-built trees for 1, 2, 3 and 5 leaves.
-        let l: Vec<Hash> = (0..5u8).map(|i| [i; 32]).collect();
+        let l: Vec<Hash> = (0..5u8).map(|i| Hash::from_slice(&[i; 32])).collect();
         assert_eq!(root(&l[..1]), l[0]);
         assert_eq!(root(&l[..2]), node_hash(&l[0], &l[1]));
         assert_eq!(root(&l[..3]), node_hash(&node_hash(&l[0], &l[1]), &l[2]));
@@ -326,9 +355,16 @@ mod tests {
         assert_eq!(root(&l), node_hash(&four, &l[4]));
         // The empty-input leaf hash (SHA-256 of 0x00) is RFC 6962's.
         assert_eq!(
-            manifest::hex(&Sha256::digest([0x00])),
+            manifest::hex(HashSuite::Sha256.digest(&[0x00]).as_bytes()),
             "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
         );
+        // node = H(0x01 ‖ left ‖ right), in the children's suite
+        for suite in HashSuite::ALL {
+            let (a, b) = (suite.digest(b"a"), suite.digest(b"b"));
+            let want = suite.digest(&[&[1u8][..], a.as_bytes(), b.as_bytes()].concat());
+            assert_eq!(node_hash(&a, &b), want);
+            assert_eq!(node_hash(&a, &b).suite(), suite);
+        }
     }
 
     #[test]
@@ -438,7 +474,11 @@ mod tests {
         assert!(at(NOW).is_ok());
         assert!(matches!(at(NOW + 3600), Err(PackError::Expired(_))));
         assert!(matches!(at(0), Err(PackError::Expired(_))));
-        let old = verify_proof(&p[0].1, &v, Policy { min_version: 6 }, &Fixed(NOW));
+        let policy = Policy {
+            min_version: 6,
+            ..Policy::default()
+        };
+        let old = verify_proof(&p[0].1, &v, policy, &Fixed(NOW));
         assert!(matches!(old, Err(PackError::Rollback(_))));
         let long = Manifest::build(5, NOW + MAX_LIFETIME + 1, vec![entry(0)]).unwrap();
         let (_, lp) = build_proofs(&long, &k).unwrap();
@@ -478,5 +518,83 @@ mod tests {
         let mut cleared = p87[0].1.clone();
         cleared[4 + 4] = 1;
         assert!(check(&cleared, &v87).is_err());
+    }
+
+    #[test]
+    fn every_suite_builds_and_checks_proofs() {
+        let (k, v) = keys(Scheme::Hybrid87);
+        for suite in HashSuite::ALL {
+            for n in [1, 2, 5, 33] {
+                let m = suite_manifest(suite, n);
+                let (r, proofs) = build_proofs(&m, &k).unwrap();
+                assert_eq!(r.suite(), suite);
+                for (i, (_, bytes)) in proofs.iter().enumerate() {
+                    assert_eq!(bytes[3], suite.version(), "proof version");
+                    assert_eq!(bytes[4 + 3], suite.version(), "root version");
+                    let depth = path(i, &m.entries.iter().map(leaf_hash).collect::<Vec<_>>()).len();
+                    let entry = 1 + m.entries[i].name.len() + 8 + suite.bytes();
+                    assert_eq!(
+                        bytes.len(),
+                        4 + root_bytes(suite)
+                            + Scheme::Hybrid87.signature_bytes()
+                            + 2
+                            + entry
+                            + 1
+                            + depth * suite.bytes()
+                    );
+                    assert!(bytes.len() <= MAX_PROOF_BYTES);
+                    let got = verify_proof(bytes, &v, with_min(suite), &Fixed(NOW)).unwrap();
+                    assert_eq!(got.manifest.entries, vec![m.entries[i].clone()]);
+                    assert_eq!(got.manifest.suite(), suite);
+                }
+            }
+        }
+        assert_eq!(
+            root_bytes(HashSuite::Sha256),
+            ROOT_BYTES,
+            "version 1 unchanged"
+        );
+        assert_eq!(root_bytes(HashSuite::Sha512), MAX_ROOT_BYTES);
+    }
+
+    #[test]
+    fn a_minimum_suite_refuses_weaker_proofs() {
+        let (k, v) = keys(Scheme::Hybrid);
+        for made in HashSuite::ALL {
+            let (_, p) = build_proofs(&suite_manifest(made, 3), &k).unwrap();
+            for min in HashSuite::ALL {
+                let r = verify_proof(&p[0].1, &v, with_min(min), &Fixed(NOW));
+                if made >= min {
+                    assert!(r.is_ok(), "{made:?} >= {min:?}");
+                } else {
+                    let e = r.unwrap_err().to_string();
+                    assert!(e.contains("manifest uses"), "{e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn proof_and_root_versions_must_agree_and_are_signed() {
+        let (k, v) = keys(Scheme::Hybrid);
+        for made in HashSuite::ALL {
+            let (_, p) = build_proofs(&suite_manifest(made, 4), &k).unwrap();
+            let bytes = &p[2].1;
+            for to in [0u8, 1, 2, 3, 4] {
+                if to == made.version() {
+                    continue;
+                }
+                let mut outer = bytes.clone();
+                outer[3] = to;
+                assert!(check(&outer, &v).is_err(), "{made:?} proof as {to}");
+                let mut inner = bytes.clone();
+                inner[4 + 3] = to;
+                assert!(check(&inner, &v).is_err(), "{made:?} root as {to}");
+                let mut both = bytes.clone();
+                both[3] = to;
+                both[4 + 3] = to;
+                assert!(check(&both, &v).is_err(), "{made:?} both as {to}");
+            }
+        }
     }
 }

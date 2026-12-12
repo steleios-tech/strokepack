@@ -4,6 +4,8 @@ import { ByteStrokeCodec } from "../src/services/ByteStrokeCodec.ts";
 import {
 	DECRYPT_FAILED,
 	DEFAULT_ITERATIONS,
+	HASHES,
+	type HashName,
 	MAX_ITERATIONS,
 	MAX_PLAINTEXT_BYTES,
 	MIN_PASSPHRASE_LENGTH,
@@ -98,10 +100,12 @@ describe("StrokeCipher tamper and wrong key", () => {
 
 	test("unknown version is rejected", async () => {
 		const bytes = codec.decode(await cipher.encrypt("dog", PASS));
-		bytes[0] = 2;
-		await expect(cipher.decrypt(codec.encode(bytes), PASS)).rejects.toThrow(
-			/version/,
-		);
+		for (const v of [0, 4, 255]) {
+			bytes[0] = v;
+			await expect(cipher.decrypt(codec.encode(bytes), PASS)).rejects.toThrow(
+				/version/,
+			);
+		}
 	});
 
 	test("iteration count below the minimum or above the max is rejected", async () => {
@@ -197,5 +201,107 @@ describe("StrokeCipher validation", () => {
 	test("a broken random source is caught", async () => {
 		const bad = new StrokeCipher({ ...FAST, random: () => new Uint8Array(1) });
 		await expect(bad.encrypt("x", PASS)).rejects.toThrow(/wrong length/);
+	});
+});
+
+describe("StrokeCipher hash suites", () => {
+	const withHash = (hash: HashName, minHash: HashName = "sha256") =>
+		new StrokeCipher({ ...FAST, hash, minHash });
+
+	test("every hash round trips and is named by the version byte", async () => {
+		for (const [i, hash] of HASHES.entries()) {
+			const c = withHash(hash);
+			const script = await c.encrypt("नमस्ते firmware", PASS);
+			expect(codec.decode(script)[0]).toBe(i + 1);
+			// any reader whose minimum the message meets opens it
+			expect(await cipher.decrypt(script, PASS)).toBe("नमस्ते firmware");
+			expect(await withHash(hash, hash).decrypt(script, PASS)).toBe(
+				"नमस्ते firmware",
+			);
+		}
+	});
+
+	test("the default stays version 1 (PBKDF2-HMAC-SHA256)", async () => {
+		expect(codec.decode(await cipher.encrypt("x", PASS))[0]).toBe(1);
+	});
+
+	test("a minimum hash refuses weaker messages before deriving a key", async () => {
+		for (const made of HASHES) {
+			const script = await withHash(made).encrypt("x", PASS);
+			for (const min of HASHES) {
+				const reader = withHash(min, min);
+				if (HASHES.indexOf(made) >= HASHES.indexOf(min)) {
+					expect(await reader.decrypt(script, PASS)).toBe("x");
+				} else {
+					// a wrong passphrase still reports the hash: no key was derived
+					await expect(
+						reader.decrypt(script, "wrong passphrase here"),
+					).rejects.toThrow(`message uses ${made}, but ${min} or stronger`);
+				}
+			}
+		}
+	});
+
+	test("the version byte can't be changed to another hash", async () => {
+		for (const made of HASHES) {
+			const bytes = codec.decode(await withHash(made).encrypt("x", PASS));
+			for (const to of [1, 2, 3].filter((v) => v !== bytes[0])) {
+				const relabelled = Uint8Array.from(bytes);
+				relabelled[0] = to;
+				await expect(
+					cipher.decrypt(codec.encode(relabelled), PASS),
+				).rejects.toThrow(DECRYPT_FAILED);
+			}
+		}
+	});
+
+	test("PBKDF2-HMAC-SHA384 and -SHA512 keys match OpenSSL", async () => {
+		// openssl kdf -keylen 32 -kdfopt digest:SHA384 (or SHA512)
+		//   -kdfopt pass:"correct horse battery"
+		//   -kdfopt hexsalt:000102030405060708090a0b0c0d0e0f -kdfopt iter:1000 PBKDF2
+		const openssl: Record<string, string> = {
+			sha384:
+				"f9c607bf3457bb39bbe4887dd15ab79b0e2552d868f0379c1b2f1c796f24ad43",
+			sha512:
+				"4e8c45522e72ddfa6b6515bf57a0aea51dae20361fbb2e6b96c17d67813ae3c9",
+		};
+		const salt = Uint8Array.from({ length: 16 }, (_, i) => i);
+		const iv = Uint8Array.from({ length: 12 }, (_, i) => 0x10 + i);
+		for (const hash of ["sha384", "sha512"] as const) {
+			const fixed = [salt, iv];
+			const c = new StrokeCipher({
+				...FAST,
+				hash,
+				random: () => Uint8Array.from(fixed.shift() ?? []),
+			});
+			const message = codec.decode(await c.encrypt("known answer", PASS));
+			const key = await crypto.subtle.importKey(
+				"raw",
+				Buffer.from(openssl[hash] ?? "", "hex"),
+				"AES-GCM",
+				false,
+				["decrypt"],
+			);
+			const plain = await crypto.subtle.decrypt(
+				{ name: "AES-GCM", iv, additionalData: message.slice(0, HEADER) },
+				key,
+				message.slice(HEADER),
+			);
+			expect(new TextDecoder().decode(plain)).toBe("known answer");
+		}
+	});
+
+	test("constructor rejects unknown hashes and a hash below the minimum", () => {
+		for (const bad of ["sha1", "SHA384", "sha3-384", "", "md5"]) {
+			expect(
+				() => new StrokeCipher({ ...FAST, hash: bad as HashName }),
+			).toThrow(ValidationError);
+			expect(
+				() => new StrokeCipher({ ...FAST, minHash: bad as HashName }),
+			).toThrow(ValidationError);
+		}
+		expect(() => withHash("sha256", "sha384")).toThrow(/weaker than minHash/);
+		expect(() => withHash("sha384", "sha512")).toThrow(/weaker than minHash/);
+		expect(() => withHash("sha512", "sha384")).not.toThrow();
 	});
 });

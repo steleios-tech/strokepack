@@ -35,7 +35,12 @@ describe("SFI conformance vectors", () => {
 
 	test("every published file opens to the published words and results", async () => {
 		const v: Vectors = await Bun.file(path).json();
-		expect(v.suites.map((s) => s.name)).toEqual(["aes-256-ctr", "chacha20"]);
+		expect(v.suites.map((s) => s.name)).toEqual([
+			"aes-256-ctr",
+			"chacha20",
+			"aes-256-ctr-sha384",
+			"aes-256-ctr-sha512",
+		]);
 		for (const s of v.suites) {
 			// The default cipher object opens any suite: the file names its own.
 			const cipher = new SurfaceCipher(Buffer.from(v.key, "hex"));
@@ -65,7 +70,12 @@ describe("SFI conformance vectors", () => {
 		const v: Vectors = await Bun.file(path).json();
 		expect(v.planes.map((p) => p.language)).toEqual(["ka", "my", "fa", "bo"]);
 		for (const p of v.planes) {
-			expect(p.files.map((f) => f.suite)).toEqual(["aes-256-ctr", "chacha20"]);
+			expect(p.files.map((f) => f.suite)).toEqual([
+				"aes-256-ctr",
+				"chacha20",
+				"aes-256-ctr-sha384",
+				"aes-256-ctr-sha512",
+			]);
 			for (const f of p.files) {
 				const cipher = new SurfaceCipher(Buffer.from(v.key, "hex"));
 				const opened = new SealedIndexFile(cipher).open(

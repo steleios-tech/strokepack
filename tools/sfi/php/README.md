@@ -1,8 +1,10 @@
 # SFI v2 reader for PHP
 
 Reads Sealed Flat Index files (`docs/sfi/README.md`) in memory and searches
-them with the exact integer ranking of spec §6. Both cipher suites are
-supported: `aes-256-ctr` (id 1) and `chacha20` (id 2), through ext-openssl.
+them with the exact integer ranking of spec §6. All four cipher suites are
+supported: `aes-256-ctr` (id 1), `chacha20` (id 2), `aes-256-ctr-sha384`
+(id 3) and `aes-256-ctr-sha512` (id 4). The keystreams come from ext-openssl;
+HKDF and HMAC (SHA-256, SHA-384 or SHA-512) from ext-hash.
 
 Requires PHP ≥ 8.3 with ext-openssl, ext-mbstring and ext-pcre. No runtime
 Composer dependencies; PHPUnit is a dev dependency only.
@@ -25,7 +27,7 @@ try {
 }
 ```
 
-Opening runs, in order: header bounds → constant-time HMAC-SHA256 tag check
+Opening runs, in order: header bounds → constant-time HMAC tag check
 (`hash_equals`) → decryption → full validation of the decrypted stream.
 Keys are marked `#[\SensitiveParameter]`, redacted from `var_dump`/`print_r`
 and cannot be serialized; never log them.
@@ -43,7 +45,7 @@ vendor/bin/phpunit
 composer audit
 ```
 
-The tests check every vector in `docs/sfi/vectors.json` for both suites
+The tests check every vector in `docs/sfi/vectors.json` for all four suites
 (sub-keys, raw keystream bytes, keystream trits, files, full rankings), refuse
 every single-byte change of each file, and cover header, stream and key-file
 validation (`tests/Support/TestSealer.php` seals invalid streams with a valid

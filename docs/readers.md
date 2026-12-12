@@ -7,8 +7,8 @@ A Sealed Flat Index (SFI) file holds a word list on one language plane, encrypte
 Opening a file always runs in this order:
 
 1. Check the header bounds (magic `SFI`, version 2, cipher suite, language code, counts, file length).
-2. Check the HMAC-SHA256 tag in constant time, **before** decrypting anything.
-3. Decrypt the stroke stream with the file's cipher suite: `aes-256-ctr` (id 1) or `chacha20` (id 2).
+2. Check the HMAC tag in constant time, **before** decrypting anything. The suite sets the hash and the tag length: HMAC-SHA256 (32 bytes), HMAC-SHA384 (48) or HMAC-SHA512 (64).
+3. Decrypt the stroke stream with the file's cipher suite: `aes-256-ctr` (id 1), `chacha20` (id 2), `aes-256-ctr-sha384` (id 3) or `aes-256-ctr-sha512` (id 4).
 4. Validate the whole decrypted stream.
 
 A header problem is reported as "not a sealed index". Every failure after the header, whether a wrong key, tampering or invalid content, is reported with the one message `wrong key or damaged index file`. A single message means the reader cannot be used as an oracle.
@@ -19,13 +19,13 @@ Key files are 64 hex characters, optionally followed by `\n` or `\r\n`. They are
 
 ## Shared test vectors
 
-`docs/sfi/vectors.json` holds the conformance vectors. Every reader must pass all of them, byte for byte, for both cipher suites. They cover:
+`docs/sfi/vectors.json` holds the conformance vectors. Every reader must pass all of them, byte for byte, for all four cipher suites. They cover:
 
-- the HKDF sub-keys, the first keystream bytes and the first keystream trits;
+- each suite's hash and tag length, its HKDF sub-keys, the first keystream bytes and the first keystream trits;
 - complete sealed files and the full ranking for each query;
 - small indexes on the Georgian, Burmese, Persian and Tibetan planes, for combining marks and right-to-left text.
 
-Each reader's tests also flip every byte of each file and expect a refusal, and they reject unknown suites, version 1 files and wrong keys.
+Each reader's tests also flip every byte of each file and expect a refusal, and they reject unknown suites, version 1 files and wrong keys. They also check that a file relabelled to another suite, a tag of the wrong length and a tag made with another hash are all refused.
 
 > The key in `vectors.json` is a test key. Never use it for real data.
 
@@ -65,7 +65,7 @@ for (const match of index.nearest("brad", 3)) {
 
 ## Python
 
-The reader is one module, `tools/sfi/python/sfi.py`. It uses the `cryptography` package for ChaCha20, AES-256-CTR and HKDF; HMAC and SHA-256 come from the standard library.
+The reader is one module, `tools/sfi/python/sfi.py`. It uses the `cryptography` package for ChaCha20, AES-256-CTR and HKDF; HMAC and SHA-256/384/512 come from the standard library.
 
 **Requirements:** Python 3.11 or newer, and pip. The dependencies are pinned with hashes.
 
@@ -221,7 +221,7 @@ try {
 
 ## Java
 
-The reader is in `tools/sfi/java`, package `sfi`. It uses only the JDK: `javax.crypto` for AES-256-CTR, ChaCha20 and HmacSHA256, and HKDF-SHA256 written out per RFC 5869. JUnit 5 is used for tests only.
+The reader is in `tools/sfi/java`, package `sfi`. It uses only the JDK: `javax.crypto` for AES-256-CTR, ChaCha20 and HmacSHA256/384/512, and HKDF written out per RFC 5869 over the same HMACs. JUnit 5 is used for tests only.
 
 **Requirements:** JDK 24 or newer, with `JAVA_HOME` pointing at it. Both builds refuse an older JDK, and Gradle never downloads one. The Maven and Gradle wrappers are pinned by SHA-256.
 

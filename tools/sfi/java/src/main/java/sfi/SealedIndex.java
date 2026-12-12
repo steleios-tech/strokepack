@@ -39,7 +39,7 @@ public final class SealedIndex {
         }
         Header h = parseHeader(file);
         SurfaceCipher cipher = new SurfaceCipher(masterKey, h.suite());
-        int bodyLen = file.length - SurfaceCipher.TAG_BYTES;
+        int bodyLen = file.length - h.suite().tagBytes();
         if (!cipher.verify(file, bodyLen)) {
             throw SfiException.damaged(SfiException.Reason.TAG_MISMATCH);
         }
@@ -64,7 +64,8 @@ public final class SealedIndex {
         }
         int langLen = file[5] & 0xff;
         int headerBytes = FIXED + langLen + 8 + SurfaceCipher.NONCE_BYTES;
-        if (file.length < headerBytes + SurfaceCipher.TAG_BYTES) {
+        int tagBytes = suite.get().tagBytes();
+        if (file.length < headerBytes + tagBytes) {
             throw SfiException.header("too short");
         }
         if (langLen < 2 || langLen > 3) {
@@ -86,7 +87,7 @@ public final class SealedIndex {
         if (trits > MAX_TRITS) {
             throw SfiException.header("stroke stream too long");
         }
-        if (file.length != headerBytes + Trits.packedBytes(trits) + SurfaceCipher.TAG_BYTES) {
+        if (file.length != headerBytes + Trits.packedBytes(trits) + tagBytes) {
             throw SfiException.header("length does not match the header");
         }
         return new Header(suite.get(), language, (int) words, (int) trits, at + 8, headerBytes);
