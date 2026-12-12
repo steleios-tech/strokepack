@@ -1,5 +1,5 @@
 // The hero animation: the language sphere drawn in strokes, with signed
-// update packets flying out to an orbit of IoT devices.
+// sealed update packets flying out to an orbit of drones, chips and cars.
 //
 // Progressive enhancement: the page is complete without this file. It runs
 // only with WebGL, renders a single still frame for prefers-reduced-motion,
@@ -63,27 +63,152 @@ function glyphTexture(glyph) {
 	return t;
 }
 
-/** A small device: rounded square with a chip pattern. */
-function deviceTexture() {
+/**
+ * Icons are white silhouettes on a transparent 128px square, so a sprite's
+ * colour tints them. Inner details are cut out (destination-out) rather than
+ * painted dark, so they read on light and dark pages alike.
+ */
+function iconCanvas(draw) {
 	const c = document.createElement("canvas");
-	c.width = c.height = 64;
+	c.width = c.height = 128;
 	const g = c.getContext("2d");
 	g.fillStyle = "#ffffff";
-	g.beginPath();
-	g.roundRect(14, 14, 36, 36, 7);
-	g.fill();
-	g.fillStyle = "rgba(0,0,0,0.55)";
-	g.fillRect(24, 24, 16, 16);
-	g.fillStyle = "#ffffff";
-	for (let i = 0; i < 3; i++) {
-		const o = 20 + i * 10;
-		g.fillRect(o, 6, 4, 8);
-		g.fillRect(o, 50, 4, 8);
-		g.fillRect(6, o, 8, 4);
-		g.fillRect(50, o, 8, 4);
-	}
-	return new CanvasTexture(c);
+	g.strokeStyle = "#ffffff";
+	g.lineCap = "round";
+	g.lineJoin = "round";
+	draw(g);
+	const t = new CanvasTexture(c);
+	t.colorSpace = SRGBColorSpace;
+	return t;
 }
+
+/** Runs `draw` with paint that erases, for cut-out details. */
+function cut(g, draw) {
+	g.save();
+	g.globalCompositeOperation = "destination-out";
+	draw();
+	g.restore();
+}
+
+function circle(g, x, y, r) {
+	g.beginPath();
+	g.arc(x, y, r, 0, Math.PI * 2);
+	g.fill();
+}
+
+/** A microcontroller: a package with pins on all four sides and a die mark. */
+function chipIcon(g) {
+	g.beginPath();
+	g.roundRect(30, 30, 68, 68, 12);
+	g.fill();
+	for (let i = 0; i < 4; i++) {
+		const o = 38 + i * 16;
+		g.fillRect(o, 12, 8, 16);
+		g.fillRect(o, 100, 8, 16);
+		g.fillRect(12, o, 16, 8);
+		g.fillRect(100, o, 16, 8);
+	}
+	cut(g, () => {
+		g.lineWidth = 6;
+		g.beginPath();
+		g.roundRect(46, 46, 36, 36, 6);
+		g.stroke();
+		circle(g, 40, 40, 4);
+	});
+}
+
+/** A quadcopter seen from above: four arms, four rotors, a body with a camera. */
+function droneIcon(g) {
+	const ends = [
+		[30, 30],
+		[98, 30],
+		[30, 98],
+		[98, 98],
+	];
+	g.lineWidth = 10;
+	for (const [x, y] of ends) {
+		g.beginPath();
+		g.moveTo(64, 64);
+		g.lineTo(x, y);
+		g.stroke();
+	}
+	g.lineWidth = 7;
+	for (const [x, y] of ends) {
+		g.beginPath();
+		g.arc(x, y, 20, 0, Math.PI * 2);
+		g.stroke();
+		circle(g, x, y, 6);
+	}
+	g.beginPath();
+	g.roundRect(46, 46, 36, 36, 10);
+	g.fill();
+	cut(g, () => circle(g, 64, 64, 7));
+}
+
+/** A car in profile: body, cabin with two windows, two wheels. */
+function carIcon(g) {
+	g.beginPath();
+	g.moveTo(34, 62);
+	g.lineTo(46, 36);
+	g.lineTo(84, 36);
+	g.lineTo(100, 62);
+	g.closePath();
+	g.fill();
+	g.beginPath();
+	g.roundRect(8, 58, 112, 32, 13);
+	g.fill();
+	cut(g, () => {
+		g.beginPath();
+		g.moveTo(44, 60);
+		g.lineTo(51, 43);
+		g.lineTo(62, 43);
+		g.lineTo(62, 60);
+		g.closePath();
+		g.fill();
+		g.beginPath();
+		g.moveTo(68, 60);
+		g.lineTo(68, 43);
+		g.lineTo(80, 43);
+		g.lineTo(91, 60);
+		g.closePath();
+		g.fill();
+		circle(g, 36, 92, 19);
+		circle(g, 92, 92, 19);
+	});
+	circle(g, 36, 92, 14);
+	circle(g, 92, 92, 14);
+	cut(g, () => {
+		circle(g, 36, 92, 5);
+		circle(g, 92, 92, 5);
+	});
+}
+
+/** The update packet: a sealed envelope whose wax seal carries a check mark. */
+function packetIcon(g) {
+	g.beginPath();
+	g.roundRect(10, 28, 108, 74, 12);
+	g.fill();
+	cut(g, () => {
+		g.lineWidth = 7;
+		g.beginPath();
+		g.moveTo(20, 38);
+		g.lineTo(64, 72);
+		g.lineTo(108, 38);
+		g.stroke();
+		circle(g, 64, 74, 21);
+	});
+	circle(g, 64, 74, 16);
+	cut(g, () => {
+		g.lineWidth = 6;
+		g.beginPath();
+		g.moveTo(56, 74);
+		g.lineTo(62, 80);
+		g.lineTo(73, 67);
+		g.stroke();
+	});
+}
+
+const DEVICE_ICONS = [droneIcon, chipIcon, carIcon];
 
 /** Even points on a sphere (Fibonacci lattice), split by glyph. */
 function sphereGlyphs(radius) {
@@ -186,11 +311,11 @@ function start(canvas) {
 	// The fleet: devices on a tilted orbit around the sphere.
 	const fleet = new Group();
 	fleet.rotation.x = 0.28;
-	const devTex = deviceTexture();
+	const devTex = DEVICE_ICONS.map(iconCanvas);
 	const devices = [];
 	for (let i = 0; i < DEVICES; i++) {
 		const m = new SpriteMaterial({
-			map: devTex,
+			map: devTex[i % devTex.length],
 			color: TURQUOISE.clone(),
 			transparent: true,
 			depthWrite: false,
@@ -202,29 +327,29 @@ function start(canvas) {
 			Math.sin(a * 2) * 0.12,
 			Math.sin(a) * 2.05,
 		);
-		s.scale.setScalar(0.2);
+		s.scale.setScalar(0.26);
 		s.userData = { flash: 0 };
 		fleet.add(s);
 		devices.push(s);
 	}
 	scene.add(fleet);
 
-	// Packets: stroke glyphs that fly from the sphere's surface to a device.
-	const packetTex = GLYPHS.map(glyphTexture);
+	// Packets: sealed envelopes that fly from the sphere's surface to a device.
+	const packetTex = iconCanvas(packetIcon);
 	const packets = [];
 	const tmp = new Vector3();
 	function launch() {
 		const target = devices[Math.floor(Math.random() * devices.length)];
 		const from = new Vector3().randomDirection().multiplyScalar(1.25);
 		const m = new SpriteMaterial({
-			map: packetTex[Math.floor(Math.random() * 3)],
+			map: packetTex,
 			color: TURQUOISE.clone(),
 			transparent: true,
 			depthWrite: false,
 			blending: BLEND,
 		});
 		const s = new Sprite(m);
-		s.scale.setScalar(0.17);
+		s.scale.setScalar(0.19);
 		scene.add(s);
 		packets.push({ s, from, target, t: 0 });
 	}
@@ -292,7 +417,7 @@ function start(canvas) {
 		for (const d of devices) {
 			const f = d.userData.flash;
 			d.material.color.copy(TURQUOISE).lerp(VERIFIED, f);
-			d.scale.setScalar(0.2 + f * 0.08);
+			d.scale.setScalar(0.26 + f * 0.08);
 			d.userData.flash = Math.max(0, f - dt * 1.4);
 		}
 		renderer.render(scene, camera);

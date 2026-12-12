@@ -56,7 +56,7 @@ export class HomePage {
 </div>
 <figure class="hero-visual">
 <div class="sphere-stage" aria-hidden="true"><canvas id="sphere"></canvas></div>
-<figcaption>The language sphere, drawn in strokes. Signed packets travel to each device, and a device turns green once its update verifies.</figcaption>
+<figcaption>The language sphere, drawn in strokes. Sealed, signed packets travel to drones, chips and cars, and each turns green once its update verifies.</figcaption>
 </figure>
 </div>
 <ul class="iot-points" aria-label="Why it suits IoT">${c.iot
