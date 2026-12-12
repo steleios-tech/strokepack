@@ -205,7 +205,11 @@ export class Seo {
 			license,
 			version: f.version,
 			keywords: this.config.keywords.join(", "),
-			author: { "@type": "Person", name: this.config.author },
+			author: {
+				"@type": "Person",
+				name: this.config.author,
+				url: `${this.config.url}/about.html`,
+			},
 		});
 	}
 

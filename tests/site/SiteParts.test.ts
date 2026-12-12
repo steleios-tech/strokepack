@@ -159,7 +159,13 @@ describe("site builder", () => {
 		writeFileSync(join(root, "docs", "a.md"), "# A\n\nSee [b](b.md#part).\n");
 		writeFileSync(join(root, "docs", "b.md"), "# B\n\n## Part\n\ntext\n");
 		// Pages the home template links to.
-		for (const n of ["getting-started", "security", "use-cases", "compare"]) {
+		for (const n of [
+			"getting-started",
+			"security",
+			"use-cases",
+			"compare",
+			"about",
+		]) {
 			writeFileSync(join(root, "docs", `${n}.md`), `# ${n}\n`);
 		}
 		const input: SiteInput = {
@@ -192,6 +198,7 @@ describe("site builder", () => {
 				{ src: "docs/security.md", out: "docs/security.html", label: "S" },
 				{ src: "docs/use-cases.md", out: "use-cases.html", label: "U" },
 				{ src: "docs/compare.md", out: "compare.html", label: "C" },
+				{ src: "docs/about.md", out: "about.html", label: "About" },
 			],
 			nav: [{ label: "Docs", out: "docs/a.html" }],
 			seo: {
@@ -239,7 +246,7 @@ describe("site builder", () => {
 
 	test("builds pages with resolved links and copied assets", () => {
 		const { root, input } = make();
-		expect(builder.build(input).pages).toBe(7);
+		expect(builder.build(input).pages).toBe(8);
 		expect(
 			readFileSync(join(root, "dist", "docs", "a.html"), "utf8"),
 		).toContain('href="b.html#part"');
@@ -260,6 +267,9 @@ describe("site builder", () => {
 			'href="https://github.com/steleios-tech/strokepack" target="_blank" rel="noopener noreferrer"',
 		);
 		expect(home).toContain("View on GitHub");
+		expect(home).toContain(
+			'<p class="creator">Created by <a href="about.html">Stephen Williams</a>',
+		);
 		expect(home.match(/class="btn btn-gh"/g)?.length).toBe(2);
 		// Every link that opens a new tab must also cut the opener and referrer.
 		for (const tag of home.match(/<a [^>]*target="_blank"[^>]*>/g) ?? [])
@@ -312,7 +322,7 @@ describe("site builder", () => {
 		const map = readFileSync(join(root, "dist", "sitemap.xml"), "utf8");
 		expect(map).toContain("<loc>https://example.org/</loc>");
 		expect(map).toContain("<loc>https://example.org/docs/b.html</loc>");
-		expect(map.match(/<loc>/g)?.length).toBe(7);
+		expect(map.match(/<loc>/g)?.length).toBe(8);
 		expect(readFileSync(join(root, "dist", "robots.txt"), "utf8")).toBe(
 			"User-agent: *\nAllow: /\n\nSitemap: https://example.org/sitemap.xml\n",
 		);

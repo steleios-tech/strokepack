@@ -112,6 +112,7 @@ ${this.code.render(c.quickstart.code, c.quickstart.lang)}
 <p class="cta"><a class="btn btn-primary" href="${link("docs/getting-started.html")}">Get started</a>
 <a class="btn" href="${link("docs/security.html")}">Security model</a>
 <a class="btn btn-gh" href="${repo}" target="_blank" rel="noopener noreferrer">${GITHUB_MARK}View on GitHub</a></p>
+<p class="creator">Created by <a href="${link("about.html")}">Stephen Williams</a>, founder of STELEIOS Technologies.</p>
 <p class="credits">${e(RUST_LOGO_CREDIT)} ${e(LEAN_CREDIT)}</p>
 </section>`;
 	}

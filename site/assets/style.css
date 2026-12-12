@@ -1302,6 +1302,11 @@ main.home + .foot {
 	margin: 0 0.1em 0 0.05em;
 }
 
+.closing .creator {
+	margin: 20px 0 0;
+	color: var(--muted);
+}
+
 .closing .credits {
 	margin-top: 2rem;
 	font-size: 0.75rem;

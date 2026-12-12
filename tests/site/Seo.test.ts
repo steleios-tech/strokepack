@@ -198,7 +198,11 @@ describe("Seo", () => {
 		);
 		expect(ld["@type"]).toBe("SoftwareSourceCode");
 		expect(ld.license).toBe("https://www.apache.org/licenses/LICENSE-2.0");
-		expect(ld.author).toEqual({ "@type": "Person", name: "Owner" });
+		expect(ld.author).toEqual({
+			"@type": "Person",
+			name: "Owner",
+			url: "https://example.org/about.html",
+		});
 	});
 
 	test("software JSON-LD refuses an unknown licence", () => {

@@ -97,6 +97,7 @@ export const PAGES: DocPage[] = [
 		label: "Use cases",
 	},
 	{ src: "site/content/compare.md", out: "compare.html", label: "Compare" },
+	{ src: "site/content/about.md", out: "about.html", label: "About" },
 ];
 
 /** Top navigation: label and output path. */
@@ -125,6 +126,7 @@ export const FOOTER: FooterColumn[] = [
 	{
 		title: "Project",
 		links: [
+			{ label: "About the creator", out: "about.html" },
 			{ label: "Use cases", out: "use-cases.html" },
 			{ label: "Compare", out: "compare.html" },
 			{ label: "Thesis", out: "docs/thesis.html" },
@@ -198,6 +200,16 @@ export const SEO: SeoConfig = {
 				"Sigstore",
 				"Certificate Transparency",
 				"OTA update comparison",
+			],
+		},
+		"about.html": {
+			title: "Stephen Williams, creator of strokepack",
+			description:
+				"strokepack is created and maintained by Stephen Williams, founder of STELEIOS Technologies, who began the concept in Q3 2025.",
+			keywords: [
+				"Stephen Williams",
+				"STELEIOS Technologies",
+				"strokepack creator",
 			],
 		},
 		"use-cases.html": {
