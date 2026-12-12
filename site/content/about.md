@@ -4,7 +4,7 @@ strokepack is created and maintained by **Stephen Williams**, founder of STELEIO
 
 ## Background
 
-Stephen has worked in the industry for more than two decades, with global innovation hubs, media houses and financial institutions, including Siemens, the BBC and several banks.
+Stephen has worked in the industry for more than two decades, with global innovation hubs, media houses and financial institutions, including Siemens, the BBC and several banks. After working in data and cloud, he founded STELEIOS Technologies in 2025.
 
 ## The project
 
