@@ -155,8 +155,8 @@ export const SEO: SeoConfig = {
 	url: "https://strokepack.io",
 	image: {
 		path: "og-image.png",
-		width: 1200,
-		height: 630,
+		width: 2400,
+		height: 1260,
 		alt: "strokepack: over-the-air updates that prove themselves. Signed, encrypted, post-quantum updates for drones, chips and cars, with core rules proved in Lean 4. strokepack.io",
 	},
 	author: "Stephen Williams",
