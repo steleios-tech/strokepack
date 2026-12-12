@@ -115,6 +115,15 @@ strokepack unpack app-v2.spk - --verify-key ./keys/release.pub
 
 The log line reports `"signature":"verified"` and `"signature_scheme":"ed25519+ml-dsa-65"` (`ed25519+ml-dsa-87` with ML-DSA-87 keys).
 
+Packs hash with SHA-256 by default. For SHA-384 or SHA-512 (for example, to use the CNSA 2.0 algorithms), add `--hash sha384` or `--hash sha512` when you pack, and `--min-hash` on the device to refuse anything weaker:
+
+```bash
+strokepack pack app.toml app-v3.spk --encrypt --release 3 --hash sha512 --sign-key ./keys/release.sign
+strokepack unpack app-v3.spk - --verify-key ./keys/release.pub --min-hash sha512
+```
+
+The log line then also reports `"hash":"sha512"`. See [hash suites](pack-format.md#hash-suites).
+
 ## 6. Try the smaller packed form
 
 The text form uses one character per stroke. The packed form stores five strokes per byte and is about 5.8 times smaller. `unpack` reads both forms, and `convert` switches between them without a key.

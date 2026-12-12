@@ -93,7 +93,7 @@ export const STRENGTHS: Strength[] = [
 		title: "Sealed indexes readable in six languages",
 		body: "Encrypted word indexes (the SFI format) open in TypeScript, Python, Go, Rust, PHP and Java. Every reader checks the tag before decrypting and agrees byte for byte.",
 		evidence:
-			"All six readers pass one shared set of conformance vectors, for both cipher suites.",
+			"All six readers pass one shared set of conformance vectors, for all four cipher suites.",
 		link: "docs/readers.html",
 	},
 	{
