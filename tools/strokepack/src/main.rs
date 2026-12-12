@@ -7,9 +7,10 @@
 //!   strokepack convert <in.spk> <out.spk> [--packed] [--force]
 //!                                       (text <-> packed strokes; no key needed)
 //!   strokepack keygen <key-file>        (new random key; never overwrites)
-//!   strokepack sign-keygen <private> <public> [--classic]
+//!   strokepack sign-keygen <private> <public> [--classic | --ml-dsa-87]
 //!                                       (signing keys: hybrid Ed25519 +
-//!                                       ML-DSA-65; --classic = Ed25519 only)
+//!                                       ML-DSA-65; --ml-dsa-87 = hybrid with
+//!                                       ML-DSA-87; --classic = Ed25519 only)
 //!   strokepack manifest <out.spm> <name>=<pack.spk>... --manifest-version <n>
 //!                       --expires-in <seconds> [--packed] [--force]
 //!                                       (one signature for a batch of packs)
@@ -99,6 +100,8 @@ struct Args {
     min_release: u64,
     /// sign-keygen only: Ed25519 keys instead of hybrid ones.
     classic: bool,
+    /// sign-keygen only: hybrid keys with ML-DSA-87 instead of ML-DSA-65.
+    ml_dsa_87: bool,
     /// pack, bench, convert, manifest: write packed strokes (5 per byte).
     packed: bool,
     /// unpack: the manifest that covers the pack, and the pack's name in it.
@@ -138,6 +141,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         release: 0,
         min_release: 0,
         classic: false,
+        ml_dsa_87: false,
         packed: false,
         manifest: None,
         name: None,
@@ -162,6 +166,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--no-compress" => args.compress = false,
             "--force" => args.force = true,
             "--classic" => args.classic = true,
+            "--ml-dsa-87" => args.ml_dsa_87 = true,
             "--packed" => args.packed = true,
             "--merkle" => args.merkle = true,
             "--base" => match argv.next() {
@@ -273,6 +278,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             || args.base.is_some()
             || args.release > 0
             || args.classic
+            || args.ml_dsa_87
             || args.merkle)
     {
         return Err(format!(
@@ -343,6 +349,12 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     if args.classic && args.command != "sign-keygen" {
         return Err("--classic works with sign-keygen only".into());
     }
+    if args.ml_dsa_87 && args.command != "sign-keygen" {
+        return Err("--ml-dsa-87 works with sign-keygen only".into());
+    }
+    if args.classic && args.ml_dsa_87 {
+        return Err("choose one of --classic and --ml-dsa-87".into());
+    }
     if args.command == "keygen" && (args.force || args.key_file.is_some() || args.encrypt) {
         return Err("keygen takes only the new key file's path (it never overwrites)".into());
     }
@@ -382,6 +394,7 @@ fn check_manifest_args(args: &Args) -> Result<(), String> {
         || !args.compress
         || args.release > 0
         || args.classic
+        || args.ml_dsa_87
     {
         return Err(
             "manifest takes only pack names, versions, expiry, --packed and --force".into(),
@@ -714,6 +727,8 @@ fn run(args: &Args) -> Result<(), PackError> {
     if args.command == "sign-keygen" {
         let scheme = if args.classic {
             Scheme::Ed25519
+        } else if args.ml_dsa_87 {
+            Scheme::Hybrid87
         } else {
             Scheme::Hybrid
         };
@@ -1194,7 +1209,7 @@ fn main() -> ExitCode {
                 log::json_str(&e)
             ));
             eprintln!(
-                "usage: strokepack pack <in> <out> [--encrypt] [--no-compress] [--force] [--base <full.spk>] [--packed]\n       strokepack unpack <in> <out|-> [--force] [--base <full.spk>]\n       strokepack bench <file> [--encrypt] [--packed]\n       strokepack convert <in> <out> [--packed] [--force]   (text <-> packed strokes)\n       packed strokes (5 per byte, ~5.8x smaller): pack --packed; unpack reads both\n       strokepack keygen <key-file>\n       versions: pack --release <n>, unpack --min-release <n>\n       secrets: --key-file <path> | STROKEPACK_KEY_FILE | STROKEPACK_PASSPHRASE\n       signatures: strokepack sign-keygen <private> <public> [--classic] (hybrid Ed25519 + ML-DSA-65 unless --classic); pack --sign-key <private> | STROKEPACK_SIGN_KEY; unpack --verify-key <public> | STROKEPACK_VERIFY_KEY\n       manifests: strokepack manifest <out> <name>=<pack>... --manifest-version <n> --expires-in <seconds> [--packed] (signing key as for pack); unpack <in> <out|-> --manifest <m> --name <name> --state <device-state> [--start-time <unix|YYYY-MM-DD>] [--min-manifest-version <n>] (needs a verify key)
+                "usage: strokepack pack <in> <out> [--encrypt] [--no-compress] [--force] [--base <full.spk>] [--packed]\n       strokepack unpack <in> <out|-> [--force] [--base <full.spk>]\n       strokepack bench <file> [--encrypt] [--packed]\n       strokepack convert <in> <out> [--packed] [--force]   (text <-> packed strokes)\n       packed strokes (5 per byte, ~5.8x smaller): pack --packed; unpack reads both\n       strokepack keygen <key-file>\n       versions: pack --release <n>, unpack --min-release <n>\n       secrets: --key-file <path> | STROKEPACK_KEY_FILE | STROKEPACK_PASSPHRASE\n       signatures: strokepack sign-keygen <private> <public> [--classic | --ml-dsa-87] (hybrid Ed25519 + ML-DSA-65; --ml-dsa-87 for ML-DSA-87; --classic for Ed25519 only); pack --sign-key <private> | STROKEPACK_SIGN_KEY; unpack --verify-key <public> | STROKEPACK_VERIFY_KEY\n       manifests: strokepack manifest <out> <name>=<pack>... --manifest-version <n> --expires-in <seconds> [--packed] (signing key as for pack); unpack <in> <out|-> --manifest <m> --name <name> --state <device-state> [--start-time <unix|YYYY-MM-DD>] [--min-manifest-version <n>] (needs a verify key)
        trust roots: strokepack root <out> <spec> [--packed] [--force]; root-sign <in> <out> (signing key as for pack); trust <trusted-root> <newer-root>... (device, oldest first); unpack ... --manifest <m> --trust <trusted-root> instead of a verify key"
             );
             return ExitCode::from(error::EXIT_USAGE);
@@ -1400,6 +1415,19 @@ mod tests {
         );
         assert!(parse(&["pack", "a", "b", "--classic"]).is_err());
         assert!(parse(&["keygen", "k", "--classic"]).is_err());
+        let p = parse(&["sign-keygen", "priv", "pub", "--ml-dsa-87"]).unwrap();
+        assert!(p.ml_dsa_87 && !p.classic);
+        assert!(!parse(&["sign-keygen", "priv", "pub"]).unwrap().ml_dsa_87);
+        assert!(parse(&["sign-keygen", "priv", "pub", "--ml-dsa-87", "--classic"]).is_err());
+        assert!(parse(&["sign-keygen", "priv", "pub", "--ml-dsa-65"]).is_err());
+        for cmd in [
+            &["pack", "a", "b", "--ml-dsa-87"][..],
+            &["unpack", "a", "b", "--ml-dsa-87"],
+            &["keygen", "k", "--ml-dsa-87"],
+            &["convert", "a", "b", "--ml-dsa-87"],
+        ] {
+            assert!(parse(cmd).is_err(), "{cmd:?}");
+        }
     }
 
     #[test]
@@ -1617,6 +1645,7 @@ mod tests {
             &["--no-compress"],
             &["--base", "x"],
             &["--classic"],
+            &["--ml-dsa-87"],
             &["--verify-key", "v"],
             &["--manifest", "x"],
         ] {

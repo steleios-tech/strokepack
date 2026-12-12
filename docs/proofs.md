@@ -15,6 +15,7 @@ The library is `Formal`, built from nine files in `formal/Formal/`. `formal/Form
 | `Planes.lean` | The 49 planes have distinct angles. Each script has one plane (Aramaic's two scripts share one). The resolver never picks an unrelated language. The Persian and Ukrainian fallbacks keep the old behaviour. Placement is strictly increasing and never uses the poles. |
 | `Manifest.lean` | Update manifests and the device state file: encodings round-trip and are canonical; an accepted pack is the listed one (given a collision-resistant hash); accepted versions never go down; a start time or time floor never revives an expired manifest. |
 | `Merkle.lean` | Merkle manifests, mirroring `merkle.rs`: every honest proof verifies, and with collision-free hashing a proof that rebuilds the signed root has the publisher's entry, index and path. |
+| `Schemes.lean` | Signature schemes, mirroring `signing.rs`, `pack.rs` and `manifest.rs`: pack and manifest flags are canonical (each accepted setting names exactly one scheme: Ed25519, hybrid ML-DSA-65 or hybrid ML-DSA-87); every scheme has its own signature length; a hybrid key accepts only its own ML-DSA level with both halves valid (no downgrade); nothing is accepted without Ed25519; roots with any ML-DSA-87 key use format 2. |
 | `Trust.lean` | Trust roots, mirroring `trust.rs`: a thief with fewer than the threshold of root keys cannot move a device through any chain; versions never go down; repeated keys cannot inflate a threshold; manifests are accepted only from a role covering the name; root keys and revoked keys never sign. |
 | `Blocks.lean` | Hilbert-ordered block skipping is exact: the block bound is sound, every word in a skipped block would be rejected by the linear scan, and skipping leaves the same k best. |
 
@@ -126,6 +127,18 @@ theorem thief_cannot_rotate (cur next : Root K) (valid : K → Bool)
 
 `thief_cannot_move` extends this to any chain of updates. Also: `approvals_eq_card`, `update_version_mono`, `update_approved`, `accepted_in_role`, `root_keys_never_sign`, `revoked_key_ignored`, `covers_folder` and `covers_exact`. See [trust-roots.md](trust-roots.md).
 
+### Signature schemes
+
+From `Schemes.lean`, which mirrors the scheme handling in `tools/strokepack/src/signing.rs`, `pack.rs` and `manifest.rs`. The acceptance rule, in one statement:
+
+```lean
+theorem accepts_iff (key signed : Scheme) (edOk pqOk : Bool) :
+    accepts key signed edOk pqOk = true ↔
+      edOk = true ∧ (key = ed25519 ∨ (signed = key ∧ pqOk = true))
+```
+
+So a device with a hybrid key accepts only a signature of exactly its own ML-DSA level, with both halves valid: an ML-DSA-87 device never takes an ML-DSA-65 or Ed25519-only signature (`ml_dsa_87_key`), and an ML-DSA-65 device never takes an ML-DSA-87 one (`ml_dsa_65_key_refuses_87`). `packFlags_of_packScheme` and `packScheme_accepts_four` show that of the eight settings of the pack's three signature bits exactly the four the packer writes are accepted; `pack_accepted_level` joins the two: an accepted pack's header names the device's own scheme. Also: `sigBytes_injective`, `manifestFlags_of_manifestScheme`, `manifestScheme_accepts_three`, `hybrid_needs_both`, `accepts_needs_ed`, `accepts_own`, `rootFormat_one_iff` and `rootFormat_eq_two_of_mem`. The Rust tests check the same table (`acceptance_rule_truth_table`, `scheme_flags_are_canonical`). See [security.md](security.md).
+
 ### Hilbert-ordered blocks
 
 From `Blocks.lean`. `bound_val_ge` shows a block's bound is at least the score of every word of that length in the block. `skip_implies_scan_rejects` shows that if the bound is strictly worse than the current k-th best, the linear scan would reject every word in the block. `inTop_erase` and `inTop_sdiff` show that removing those words leaves the same k best. The block order appears in no statement, so Hilbert order only changes how many blocks are skipped. See [hilbert-order.md](hilbert-order.md).
@@ -161,8 +174,8 @@ lake exe search <word> [limit 1-100] [word list]
 
 The proofs are strong, but they are about models. Read them with these limits in mind.
 
-- **Cryptography is assumed, not proved.** Signatures are a Boolean input. SHA-256 is an arbitrary function, assumed injective or collision-free only in the theorems that say so. Encryption, MACs and compression are a `Layers` structure with stated assumptions. ML-DSA-65 and Ed25519 are tested (ML-DSA-65 against NIST ACVP known-answer vectors), not proved.
-- **The code is not extracted from Lean.** The Rust and TypeScript code is written by hand. `Merkle.lean` and `Trust.lean` mirror the Rust functions one by one, and the Lean `example`s and the Rust and TypeScript tests check the same values, but nothing proves that the compiled code matches the model.
+- **Cryptography is assumed, not proved.** Signatures are a Boolean input. SHA-256 is an arbitrary function, assumed injective or collision-free only in the theorems that say so. Encryption, MACs and compression are a `Layers` structure with stated assumptions. ML-DSA-65, ML-DSA-87 and Ed25519 are tested (both ML-DSA levels against NIST ACVP known-answer vectors, and cross-checked with OpenSSL), not proved.
+- **The code is not extracted from Lean.** The Rust and TypeScript code is written by hand. `Merkle.lean`, `Trust.lean` and `Schemes.lean` mirror the Rust functions one by one, and the Lean `example`s and the Rust and TypeScript tests check the same values, but nothing proves that the compiled code matches the model.
 - **Mixed-script words are not covered.** The word-vector proofs model words whose characters share one plane.
 - **No Unicode tables in Lean.** Lean has no Unicode category tables, so `lake exe search` accepts only ASCII letters and digits, and the resolver's script tests are tested in TypeScript rather than proved.
 - **Floating point is tested, not proved.** Placement is proved over exact rationals; the TypeScript code uses floating point and is tested to invert exactly.

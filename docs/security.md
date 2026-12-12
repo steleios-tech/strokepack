@@ -10,7 +10,7 @@ strokepack compresses a file, optionally encrypts it, optionally signs it, and w
 
 The stroke alphabet and byte mode are fixed, public and fully documented. Anyone who sees a pack can decode the strokes back to bytes in a few lines of code. This follows Kerckhoffs's principle: the system must stay secure when everything except the key is known.
 
-All protection comes from standard primitives: AES-256-GCM, PBKDF2-HMAC-SHA256, SHA-256, Ed25519 and ML-DSA-65. An unencrypted pack is only compressed and re-encoded. Its content is readable by anyone.
+All protection comes from standard primitives: AES-256-GCM, PBKDF2-HMAC-SHA256, SHA-256, Ed25519, and ML-DSA-65 or ML-DSA-87. An unencrypted pack is only compressed and re-encoded. Its content is readable by anyone.
 
 ## Threat model
 
@@ -27,7 +27,7 @@ All protection comes from standard primitives: AES-256-GCM, PBKDF2-HMAC-SHA256, 
 - Change the strokepack binary, or the program that calls it, on the device.
 - Write the device's trusted root file, device state file or verify key file.
 - Obtain the build server's signing key (for single-key setups) or a threshold of root keys (for trust roots).
-- Break SHA-256, AES-256-GCM, or both Ed25519 and ML-DSA-65 at once.
+- Break SHA-256, AES-256-GCM, or both Ed25519 and the ML-DSA level in use at once.
 
 If an attacker can do any of the second list, strokepack's guarantees do not hold.
 
@@ -37,11 +37,11 @@ If an attacker can do any of the second list, strokepack's guarantees do not hol
 | --- | --- | --- |
 | Confidentiality | AES-256-GCM | Only for packs made with `--encrypt`. |
 | Integrity | GCM tag over header and payload; SHA-256 in manifests | Any changed byte or stroke is refused. |
-| Authenticity | Ed25519 or hybrid Ed25519 + ML-DSA-65 signatures | Only when the device has a verify key or trust root. |
+| Authenticity | Ed25519, or hybrid Ed25519 + ML-DSA-65 or ML-DSA-87 signatures | Only when the device has a verify key or trust root. |
 | Rollback | Authenticated release number; manifest version in the device state file | See the limits below. |
 | Freeze | Manifest expiry, at most 366 days; trust-root expiry, at most about 3 years | Bounds the attack to the remaining lifetime; does not stop it. |
 | Mix-and-match | Manifest entries bind name, release and pack hash | A genuine pack under another name is refused. |
-| Signature downgrade | Hybrid keys refuse Ed25519-only signatures | The hybrid flag is itself signed. |
+| Signature downgrade | A hybrid key accepts only signatures of its own ML-DSA level | The hybrid and ML-DSA-87 flags are themselves signed. Proved in `formal/Formal/Schemes.lean`. |
 | Cross-use of signatures | Separate ML-DSA contexts and magic bytes per purpose | A pack signature can't pass as a manifest or root signature. |
 | Single key compromise | Trust roots: threshold root keys, scoped roles | A stolen role key signs only for its own names. |
 | Delta tampering | Base and output hashes, bounds checks | A delta for another base, or out-of-range copies, is refused. |
@@ -75,7 +75,7 @@ A device enforces signatures only when it is given a verify key (`--verify-key` 
 | Key from a key file | Random 256-bit key | Used directly; nothing to guess, so no slow derivation. |
 | Key from a passphrase | PBKDF2-HMAC-SHA256 | 600,000 rounds by default, 16-byte random salt; unpack refuses fewer than 600,000 or more than 5,000,000 rounds. Passphrases are 12 to 1,024 characters, not only whitespace. |
 | Signatures (classic) | Ed25519 (`ed25519-dalek`) | Strict verification; weak (small-order) public keys refused. |
-| Signatures (hybrid) | Ed25519 + ML-DSA-65 (FIPS 204) | Both signatures over the same bytes; **both** must verify. ML-DSA signing is hedged (randomized). |
+| Signatures (hybrid) | Ed25519 + ML-DSA-65 (FIPS 204, category 3; the default) or Ed25519 + ML-DSA-87 (category 5, `sign-keygen --ml-dsa-87`) | Both signatures over the same bytes; **both** must verify. ML-DSA signing is hedged (randomized). |
 | Hashes | SHA-256 | Manifest entries, Merkle tree (RFC 6962), key ids, delta checks, state checksum. |
 | Randomness | Operating system (`getrandom`) | Keys, salts, IVs, ML-DSA hedging. |
 
@@ -87,12 +87,24 @@ A large quantum computer would break Ed25519 with Shor's algorithm, but not ML-D
 
 A device with a hybrid verify key refuses Ed25519-only packs, manifests and roots. A device with an Ed25519 key checks only the Ed25519 half of a hybrid signature. This lets a fleet move to hybrid keys one device at a time, after the build server has. Trust roots accept hybrid keys only.
 
+### Choosing the ML-DSA level
+
+| | ML-DSA-65 (default) | ML-DSA-87 (`--ml-dsa-87`) |
+| --- | --- | --- |
+| NIST security category | 3 (about AES-192) | 5 (about AES-256) |
+| Public key | 1,952 bytes | 2,592 bytes |
+| Hybrid signature (with Ed25519) | 3,373 bytes | 4,691 bytes |
+
+ML-DSA-65 keeps signatures smaller, which matters for small packs on constrained links. ML-DSA-87 matches the 256-bit strength of the AES-256 encryption, and is the ML-DSA level that NSA's CNSA 2.0 specifies for signatures. Using it does not make strokepack CNSA 2.0 compliant on its own: CNSA 2.0 also calls for SHA-384 or SHA-512, where strokepack hashes with SHA-256, and for validated modules, which strokepack's are not.
+
+A key accepts only signatures of its own level. An ML-DSA-87 device refuses ML-DSA-65 and Ed25519-only signatures; an ML-DSA-65 device refuses ML-DSA-87 signatures, because it can't check their ML-DSA half. To move a fleet between levels, give devices the new verify key, or rotate the trust root to keys of the new level (see [trust-roots.md](trust-roots.md)).
+
 ### Review status of the ML-DSA implementation
 
-ML-DSA-65 comes from the RustCrypto `ml-dsa` crate, version 0.1.3. **It has not been independently audited.** Two things contain that risk:
+ML-DSA-65 and ML-DSA-87 come from the RustCrypto `ml-dsa` crate, version 0.1.3. **It has not been independently audited.** Two things contain that risk:
 
 - **The hybrid rule.** A bug that made ML-DSA accept a forged signature would not be enough on its own, because Ed25519 must also verify.
-- **Known-answer tests.** `tools/strokepack/src/nist_kat.rs` runs NIST's own ACVP test vectors through the same functions strokepack calls: key generation from a seed, hedged signing, and verification, including invalid signatures that must be refused. It also tests cases the vectors leave implicit: empty messages, the 255-byte context limit, wrong lengths, malformed hint encodings and a response value at its bound. A dependency upgrade that changes any answer fails these tests.
+- **Known-answer tests.** `tools/strokepack/src/nist_kat.rs` runs NIST's own ACVP test vectors, for both ML-DSA-65 and ML-DSA-87, through the same functions strokepack calls: key generation from a seed, hedged signing, and verification, including invalid signatures that must be refused. It also tests cases the vectors leave implicit: empty messages, the 255-byte context limit, wrong lengths, malformed hint encodings and a response value at its bound. A dependency upgrade that changes any answer fails these tests.
 
 Tests are not an audit. If your threat model needs an audited post-quantum implementation, treat the ML-DSA half as defence in depth and rely on Ed25519 for the classical guarantee.
 

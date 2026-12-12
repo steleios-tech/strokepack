@@ -208,9 +208,9 @@ unpackToBytes(input: string, maxBytes: number, opts?: UnpackOptions): Unpacked
 
 Unpacks a pack without a manifest, to memory. Options: `base` (the full pack a delta was made against) and `minRelease`.
 
-If the instance has a `verifyKey`, the wrapper requires the report to say `verified`, and requires a hybrid signature when the key is hybrid. Without a `verifyKey`, unsigned packs are accepted and `signature` is `"none"` or `"unchecked"`.
+If the instance has a `verifyKey`, the wrapper requires the report to say `verified`, and requires a signature of the key's own scheme when the key is hybrid (`schemeAccepted`). Without a `verifyKey`, unsigned packs are accepted and `signature` is `"none"` or `"unchecked"`.
 
-`Unpacked` has `data` (`Uint8Array`), `release` (0 means none), `signature` (`"verified"`, `"unchecked"` or `"none"`) and `signatureScheme` (`"ed25519"`, `"ed25519+ml-dsa-65"` or `"none"`).
+`Unpacked` has `data` (`Uint8Array`), `release` (0 means none), `signature` (`"verified"`, `"unchecked"` or `"none"`) and `signatureScheme` (`"ed25519"`, `"ed25519+ml-dsa-65"`, `"ed25519+ml-dsa-87"` or `"none"`).
 
 #### convert
 

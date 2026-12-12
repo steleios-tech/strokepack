@@ -10,7 +10,7 @@ Each language or script is assigned a plane through the centre of a unit sphere.
 
 The same stroke alphabet is then applied to arbitrary bytes (6 strokes per byte) to build _strokepack_, a Rust tool that compresses, encrypts (AES-256-GCM), delta-encodes and version-stamps files. On a 116,580-byte web application, a keyed full pack unpacks in 13 ms, faster than gzip, 7-Zip, GnuPG or OpenSSL in the same test, but in the text form used for these measurements it is about 7× larger than their output (the packed form, five strokes per byte, removes most of that cost). A release with three small edits is delivered as a 3,674-byte encrypted delta, and deltas stay near 3 KB for applications from 1 MB to 50 MB. Every single-stroke modification tested was rejected, two rollback attempts were refused, and a damaged release state stopped startup instead of resetting.
 
-The encoding captures identity and spelling, not meaning: it complements learned embeddings rather than replacing them. Packs, manifests and trust roots can carry hybrid Ed25519 + ML-DSA-65 signatures. The security components follow established designs but have not been independently audited.
+The encoding captures identity and spelling, not meaning: it complements learned embeddings rather than replacing them. Packs, manifests and trust roots can carry hybrid Ed25519 + ML-DSA-65 or ML-DSA-87 signatures. The security components follow established designs but have not been independently audited.
 
 ## 1 Introduction
 
@@ -178,7 +178,7 @@ A second, discrete placement gives every code point an integer cell in 3D. The 1
 
 ## 5 Formal verification in Lean 4
 
-The core claims of Chapters 3 and 4 are machine-checked in Lean 4 (toolchain v4.37.0-rc2, with Mathlib for the real-number results). The development has 2,648 lines in nine files, contains no `sorry`, and depends only on Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`). It answers RQ1 and RQ3 positively, within the scope stated in Section 5.10.
+The core claims of Chapters 3 and 4 are machine-checked in Lean 4 (toolchain v4.37.0-rc2, with Mathlib for the real-number results). The development has 2,898 lines in ten files, contains no `sorry`, and depends only on Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`). It answers RQ1 and RQ3 positively, within the scope stated in Section 5.11.
 
 ### 5.1 The encoding is exact
 
@@ -298,7 +298,23 @@ The signature over the root and the expiry, version and pack-hash checks after i
 | `accepted_in_role`, `root_keys_never_sign`, `revoked_key_ignored` | A manifest is accepted only under a key whose role covers the name; root keys never sign manifests; a key in no role is never a signer. |
 | `covers_folder`, `covers_exact`                                   | `planes/` covers exactly the names strictly under `planes/`; a prefix without `/` covers only itself.                                   |
 
-### 5.9 Hilbert-ordered blocks: skipping is exact
+### 5.9 Signature schemes: flags are canonical and there is no downgrade
+
+`formal/Formal/Schemes.lean` mirrors the scheme handling of `tools/strokepack/src/signing.rs`, `pack.rs` and `manifest.rs`. strokepack signs with Ed25519, hybrid Ed25519 + ML-DSA-65, or hybrid Ed25519 + ML-DSA-87. Which signature halves verified is an input; the schemes themselves are assumed.
+
+| Theorem                                                          | Statement                                                                                                                        |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `sigBytes_injective`                                             | Every scheme has its own signature length (64, 3,373, 4,691 bytes).                                                              |
+| `packFlags_of_packScheme`, `packScheme_accepts_four`             | Of the eight settings of the pack's three signature bits, exactly the four the packer writes are accepted, each as its own scheme. |
+| `manifestFlags_of_manifestScheme`, `manifestScheme_accepts_three` | Of the 256 manifest flag bytes, exactly 0, 1 and 3 are accepted, one per scheme.                                                 |
+| `accepts_iff`, `hybrid_accepts_only_its_own`, `ml_dsa_87_key`    | A hybrid key accepts only a signature of its own ML-DSA level, with both halves valid: no downgrade, in either direction.        |
+| `accepts_needs_ed`, `accepts_own`                                | Nothing is accepted without a valid Ed25519 half; an honest signature is always accepted.                                        |
+| `pack_accepted_level`                                            | When a device with a hybrid key accepts a pack, the pack's header names the device's own scheme.                                 |
+| `rootFormat_one_iff`, `rootFormat_eq_two_of_mem`                 | Trust roots whose keys are all ML-DSA-65 keep format 1; any ML-DSA-87 key makes format 2.                                         |
+
+The Rust tests check the same truth table and flag table (`acceptance_rule_truth_table`, `scheme_flags_are_canonical`).
+
+### 5.10 Hilbert-ordered blocks: skipping is exact
 
 `formal/Formal/Blocks.lean` proves that the block bounds used with Hilbert ordering of the flat index ([Hilbert order](hilbert-order.md)) never change search results.
 
@@ -311,12 +327,12 @@ The signature over the root and the expiry, version and pack-hash checks after i
 
 The block order appears in no statement: Hilbert order only changes how many blocks are skipped. That the heap in `TopK` computes the k best, and the Hilbert transform itself, are tested, not proved.
 
-### 5.10 Scope of the proofs
+### 5.11 Scope of the proofs
 
 - The proofs model words whose characters share one plane. Mixed-script words are handled by the implementation but not covered.
 - Lean has no Unicode category tables, so the executable exact search accepts only ASCII letters and digits.
-- The script resolver's Unicode script tests, floating-point placement and the cipher are tested, not proved; the resolver's decision rules and placement over exact rationals are proved (Section 5.5). Strokepack's stroke forms, manifest encoding, device rules, Merkle proofs and trust-root rules are proved (Sections 5.4, 5.6-5.8); its compression, cipher and signatures are assumptions there and are tested.
-- Signature schemes are assumptions in every proof. ML-DSA-65 (the RustCrypto `ml-dsa` crate, not independently audited) is checked instead against NIST's ACVP known-answer vectors for key generation, deterministic and hedged signing, and verification, including 12 invalid signatures that must be refused, plus edge cases the vectors leave implicit: empty messages, the 255-byte context limit, wrong lengths, malformed hint encodings (the CVE-2026-24850 class) and z at its bound (`tools/strokepack/src/nist_kat.rs`); a hybrid signature also needs Ed25519 to verify.
+- The script resolver's Unicode script tests, floating-point placement and the cipher are tested, not proved; the resolver's decision rules and placement over exact rationals are proved (Section 5.5). Strokepack's stroke forms, manifest encoding, device rules, Merkle proofs, trust-root rules and signature-scheme rules are proved (Sections 5.4, 5.6-5.9); its compression, cipher and signatures are assumptions there and are tested.
+- Signature schemes are assumptions in every proof. ML-DSA-65 and ML-DSA-87 (the RustCrypto `ml-dsa` crate, not independently audited) are checked instead against NIST's ACVP known-answer vectors for key generation, deterministic and hedged signing, and verification, including 12 invalid signatures per level that must be refused, plus edge cases the vectors leave implicit: empty messages, the 255-byte context limit, wrong lengths, malformed hint encodings (the CVE-2026-24850 class) and z at its bound (`tools/strokepack/src/nist_kat.rs`); a hybrid signature also needs Ed25519 to verify.
 - The proofs concern mathematical objects. Correspondence with the TypeScript and Rust code rests on shared definitions and tests, not on verified compilation.
 
 ## 6 Implementation
@@ -350,7 +366,7 @@ Conversion of a typical sentence takes 7–15 µs for writing and a similar time
 
 ### 6.4 Quality gates
 
-The TypeScript code has 758 tests, including a sweep over every Unicode code point for the lattice and over the whole English plane for placement. The Rust tool has 177 tests, including NIST known-answer tests for ML-DSA-65. Biome lint and format, the TypeScript type checker and the full test suites must pass before a change is accepted.
+The TypeScript code has 1,098 tests, including a sweep over every Unicode code point for the lattice and over the whole English plane for placement. The Rust tool has 209 tests, including NIST known-answer tests for ML-DSA-65 and ML-DSA-87. Biome lint and format, the TypeScript type checker and the full test suites must pass before a change is accepted.
 
 ## 7 Strokepack: shipping software as strokes
 
@@ -371,9 +387,9 @@ A pack is a short binary header and a payload. The whole result is written as st
 | Passphrase header: iterations, salt, IV | 4 + 16 + 12 bytes   | bit 1 set, bit 3 clear |
 | Key-file header: IV                     | 12 bytes            | bits 1 and 3 set       |
 | Payload                                 | rest                | always                 |
-| Signature                               | 64 or 3,373 bytes   | bit 5 set              |
+| Signature                               | 64, 3,373 or 4,691 bytes | bit 5 set         |
 
-The flag bits are: 0 compressed (gzip), 1 encrypted, 2 delta, 3 keyed, 4 released, 5 signed, 6 hybrid (Ed25519 + ML-DSA-65); bit 7 must be 0. A pack that uses none of bits 2–6 is byte-for-byte the original version 1 format, so old packs still open. The full layout is in [the pack format](pack-format.md). When the pack is encrypted the whole header is passed to AES-GCM as associated data; changing any flag, the release number or the IV makes decryption fail.
+The flag bits are: 0 compressed (gzip), 1 encrypted, 2 delta, 3 keyed, 4 released, 5 signed, 6 hybrid (Ed25519 + ML-DSA-65), 7 ML-DSA-87 (with bit 6, the ML-DSA half is ML-DSA-87). A pack that uses none of bits 2–7 is byte-for-byte the original version 1 format, so old packs still open. The full layout is in [the pack format](pack-format.md). When the pack is encrypted the whole header is passed to AES-GCM as associated data; changing any flag, the release number or the IV makes decryption fail.
 
 The order of operations is compress, then encrypt, then sign, then write strokes. Compression must come before encryption, because ciphertext looks random and does not compress. Strokes come last, so they never reach the compressor.
 
@@ -530,7 +546,7 @@ The attacker can read and write the pack folder, for example through a misconfig
 | ------------------------------------- | ------------------------------------- | ------------------------------------------ |
 | Read the app's code from a pack       | AES-256-GCM                           | Not possible without the key               |
 | Change any byte or stroke             | GCM tag over header and payload       | Rejected                                   |
-| Forge a pack without the signing key  | Ed25519 or hybrid Ed25519 + ML-DSA-65 | Rejected                                   |
+| Forge a pack without the signing key  | Ed25519 or hybrid Ed25519 + ML-DSA    | Rejected                                   |
 | Change a flag or the release number   | Header is associated data             | Rejected                                   |
 | Delta for another base                | Base hash check                       | Rejected                                   |
 | Forged COPY outside the base          | Bounds check                          | Rejected                                   |
@@ -591,7 +607,7 @@ Most of these do one of strokepack's jobs, or need a server platform to run. Str
 
 ### 10.4 Steps before a product
 
-Signatures (hybrid Ed25519 + ML-DSA-65), key rotation, expiring metadata, the packed form and an open-source licence (Apache-2.0) are done. What remains:
+Signatures (hybrid Ed25519 + ML-DSA-65 or ML-DSA-87), key rotation, expiring metadata, the packed form and an open-source licence (Apache-2.0) are done. What remains:
 
 1. An independent security audit; without one, security buyers are unlikely to trust the tool.
 2. Hardware key storage: TPM and cloud key services.
@@ -617,7 +633,7 @@ As research, the work stands now. As a product, it needs several months of harde
 - **Size.** The text form takes about seven times the space of binary data. The packed form (`--packed`, five strokes per byte) removes most of this cost; the measurements in Chapter 8 use the text form.
 - **Form, not meaning.** The sphere places words by how they are written, not by what they mean. “Cat” is close to “car” and far from “kitten”. Search finds spelling neighbours, not synonyms.
 - **Hand-chosen layout.** The plane order, the 0.1 / 0.8 / 0.1 split for placement and the lattice digit dealing are design choices. They are proven consistent, but not shown to be the best.
-- **Scope of the proofs.** The Lean proofs cover the encoding, lattice, geometry, plane rules, Hilbert block skipping and strokepack's stroke forms, manifests, Merkle proofs and trust-root rules. They do not cover the TypeScript or Rust code itself, the database, compression or cryptography, which are assumptions (Section 5.10); agreement between the proofs and the code rests on tests.
+- **Scope of the proofs.** The Lean proofs cover the encoding, lattice, geometry, plane rules, Hilbert block skipping and strokepack's stroke forms, manifests, Merkle proofs, trust-root rules and signature-scheme rules. They do not cover the TypeScript or Rust code itself, the database, compression or cryptography, which are assumptions (Section 5.11); agreement between the proofs and the code rests on tests.
 - **One machine.** All timings come from one development machine. They show relative cost, not performance in production.
 - **Small data.** Word search was tested on dictionary-sized sets, not on millions of words.
 - **No user study.** Nobody has yet tried to learn to read or write the stroke script by hand.
@@ -631,7 +647,7 @@ As research, the work stands now. As a product, it needs several months of harde
 
 ## 12 Conclusion
 
-This thesis presented a three-stroke script that can write any Unicode text and any binary file. It placed every writing system on a plane through the centre of one sphere and gave every character a single point and a single lattice cell. The central claims are proven in Lean 4 without unproven steps: encoding is reversible, distinct characters get distinct strokes and cells, and the geometry is consistent. The design was implemented in TypeScript, PostgreSQL with pgvector, and Rust, with 758 and 177 tests.
+This thesis presented a three-stroke script that can write any Unicode text and any binary file. It placed every writing system on a plane through the centre of one sphere and gave every character a single point and a single lattice cell. The central claims are proven in Lean 4 without unproven steps: encoding is reversible, distinct characters get distinct strokes and cells, and the geometry is consistent. The design was implemented in TypeScript, PostgreSQL with pgvector, and Rust, with 1,098 and 209 tests.
 
 Strokepack showed that a real web app can be stored and shipped only as strokes. With one archive and a key file it starts in 65 ms, rejected every single-stroke change tested, refuses rollbacks, and ships a three-edit update in 3.7 KB, whether the app is 116 KB or 50 MB. Once running it serves requests as fast as the normal app. Decrypted into memory instead of onto disk, the same app keeps no readable code on disk, starts in 18 ms and, served from memory buffers, handled 4.5 times as many requests. Whole programs can be stored the same way: an executable rebuilt from its strokes was identical to the original and ran at the same speed.
 

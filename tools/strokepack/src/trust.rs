@@ -17,15 +17,26 @@
 //! after the device moves on; and a device never moves back.
 //!
 //! ```text
-//! "SPT" | version 1 | root version u64 BE | expires u64 BE (Unix s)
-//!   | key count u8 (1-16) | keys: hybrid public key (Ed25519 32 | ML-DSA 1952)
+//! "SPT" | format 1 or 2 | root version u64 BE | expires u64 BE (Unix s)
+//!   | key count u8 (1-16) | keys: [level u8] hybrid public key
+//!       (Ed25519 32 | ML-DSA-65 1952, or with ML-DSA-87 2592)
 //!   | threshold u8 | root key count u8 | root key indices u8 (ascending)
 //!   | role count u8 (0-16) | roles, ascending by name:
 //!       name length u8 | name | key count u8 | key indices u8 (ascending)
 //!       | prefix count u8 (1-16) | prefixes: length u8 | prefix
 //!   | signature count u8 (0-32) | signatures, ascending by key id:
-//!       key id (SHA-256 of the public key, 32) | hybrid signature (3373)
+//!       key id (SHA-256 of the public key, 32) | [level u8]
+//!       | hybrid signature (3373, or with ML-DSA-87 4691)
 //! ```
+//!
+//! Format 1 has no level bytes: every key and signature is ML-DSA-65, and
+//! such roots are byte-for-byte what earlier builds wrote. A root that lists
+//! any ML-DSA-87 key is format 2, where each key and each signature starts
+//! with its level, 65 or 87; so a fleet can rotate from ML-DSA-65 keys to
+//! ML-DSA-87 keys (the old root's keys sign the new root). A format-1 root
+//! can't hold an ML-DSA-87 signature, so moving back from ML-DSA-87 root
+//! keys to an all-ML-DSA-65 root is refused. Each signature must match the
+//! level of the key that checks it (see `signing`).
 //!
 //! Signatures cover every byte before the signature count, with their own
 //! ML-DSA context (`strokepack/root/v1`). Keys are hybrid only and distinct;
@@ -35,11 +46,19 @@
 
 use crate::error::PackError;
 use crate::manifest::{Clock, Reader, validate_name};
-use crate::signing::{HYBRID_PUBLIC_BYTES, HYBRID_SIG_BYTES, Purpose, Scheme, SignKey, VerifyKey};
+use crate::signing::{
+    HYBRID_87_PUBLIC_BYTES, HYBRID_87_SIG_BYTES, HYBRID_PUBLIC_BYTES, Purpose, Scheme, SignKey,
+    VerifyKey,
+};
 use sha2::{Digest, Sha256};
 
 pub const MAGIC: &[u8; 3] = b"SPT";
-const FORMAT: u8 = 1;
+/// All keys and signatures ML-DSA-65, no level bytes.
+const FORMAT_1: u8 = 1;
+/// Level bytes before every key and signature (any ML-DSA-87 key listed).
+const FORMAT_2: u8 = 2;
+const LEVEL_65: u8 = 65;
+const LEVEL_87: u8 = 87;
 pub const MAX_KEYS: usize = 16;
 pub const MAX_ROLES: usize = 16;
 pub const MAX_PREFIXES: usize = 16;
@@ -49,13 +68,38 @@ pub const MAX_ROOT_LIFETIME_SECS: u64 = 3 * 366 * 86_400;
 pub const MAX_ROOT_BYTES: usize = 4
     + 16
     + 1
-    + MAX_KEYS * HYBRID_PUBLIC_BYTES
+    + MAX_KEYS * (1 + HYBRID_87_PUBLIC_BYTES)
     + 2
     + MAX_KEYS
     + 1
     + MAX_ROLES * (1 + 64 + 1 + MAX_KEYS + 1 + MAX_PREFIXES * 65)
     + 1
-    + MAX_SIGNATURES * (32 + HYBRID_SIG_BYTES);
+    + MAX_SIGNATURES * (32 + 1 + HYBRID_87_SIG_BYTES);
+
+/// The scheme of a raw hybrid public key, from its length.
+pub fn key_scheme(raw: &[u8]) -> Result<Scheme, PackError> {
+    match raw.len() {
+        HYBRID_PUBLIC_BYTES => Ok(Scheme::Hybrid),
+        HYBRID_87_PUBLIC_BYTES => Ok(Scheme::Hybrid87),
+        _ => Err(bad("lists a key of the wrong length")),
+    }
+}
+
+fn level_byte(scheme: Scheme) -> u8 {
+    if scheme == Scheme::Hybrid87 {
+        LEVEL_87
+    } else {
+        LEVEL_65
+    }
+}
+
+fn level_scheme(level: u8) -> Result<Scheme, PackError> {
+    match level {
+        LEVEL_65 => Ok(Scheme::Hybrid),
+        LEVEL_87 => Ok(Scheme::Hybrid87),
+        _ => Err(bad(&format!("has unknown ML-DSA level {level}"))),
+    }
+}
 
 pub type KeyId = [u8; 32];
 
@@ -85,7 +129,8 @@ pub fn covers(prefix: &str, name: &str) -> bool {
 pub struct Root {
     pub version: u64,
     pub expires: u64,
-    /// Hybrid public keys, raw (`HYBRID_PUBLIC_BYTES` each).
+    /// Hybrid public keys, raw (`HYBRID_PUBLIC_BYTES` or
+    /// `HYBRID_87_PUBLIC_BYTES` each).
     pub keys: Vec<Vec<u8>>,
     pub threshold: u8,
     pub root_keys: Vec<u8>,
@@ -127,6 +172,9 @@ impl Root {
         }
         if self.keys.is_empty() || self.keys.len() > MAX_KEYS {
             return Err(bad(&format!("must list 1 to {MAX_KEYS} keys")));
+        }
+        for k in &self.keys {
+            key_scheme(k)?;
         }
         let ids: Vec<KeyId> = self.keys.iter().map(|k| key_id(k)).collect();
         for (i, a) in ids.iter().enumerate() {
@@ -176,16 +224,29 @@ impl Root {
         Ok(())
     }
 
+    /// Format 1 if every key is ML-DSA-65, else format 2.
+    pub fn format(&self) -> u8 {
+        if self.keys.iter().all(|k| k.len() == HYBRID_PUBLIC_BYTES) {
+            FORMAT_1
+        } else {
+            FORMAT_2
+        }
+    }
+
     /// The signed bytes (everything before the signature count).
     pub fn encode(&self) -> Result<Vec<u8>, PackError> {
         self.validate()?;
+        let format = self.format();
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
-        out.push(FORMAT);
+        out.push(format);
         out.extend_from_slice(&self.version.to_be_bytes());
         out.extend_from_slice(&self.expires.to_be_bytes());
         out.push(self.keys.len() as u8);
         for k in &self.keys {
+            if format == FORMAT_2 {
+                out.push(level_byte(key_scheme(k)?));
+            }
             out.extend_from_slice(k);
         }
         out.push(self.threshold);
@@ -223,7 +284,7 @@ impl SignedRoot {
         let verifiers = root
             .keys
             .iter()
-            .map(|k| VerifyKey::from_hybrid_bytes(k))
+            .map(|k| VerifyKey::from_hybrid_bytes(key_scheme(k)?, k))
             .collect::<Result<_, _>>()?;
         Ok(SignedRoot {
             root,
@@ -241,8 +302,9 @@ impl SignedRoot {
         if bytes.len() < 4 || &bytes[..3] != MAGIC {
             return Err(bad("is not a strokepack trust root"));
         }
-        if bytes[3] != FORMAT {
-            return Err(bad(&format!("has unknown format version {}", bytes[3])));
+        let format = bytes[3];
+        if format != FORMAT_1 && format != FORMAT_2 {
+            return Err(bad(&format!("has unknown format version {format}")));
         }
         let mut r = Reader { bytes, at: 4 };
         let version = r.u64()?;
@@ -250,7 +312,13 @@ impl SignedRoot {
         let key_count = r.u8()? as usize;
         let mut keys = Vec::with_capacity(key_count.min(MAX_KEYS));
         for _ in 0..key_count.min(MAX_KEYS + 1) {
-            keys.push(r.take(HYBRID_PUBLIC_BYTES)?.to_vec());
+            let scheme = if format == FORMAT_2 {
+                level_scheme(r.u8()?)?
+            } else {
+                Scheme::Hybrid
+            };
+            let len = scheme.hybrid_public_bytes().expect("hybrid");
+            keys.push(r.take(len)?.to_vec());
         }
         let threshold = r.u8()?;
         let n = r.u8()? as usize;
@@ -290,7 +358,12 @@ impl SignedRoot {
         }
         for _ in 0..count {
             let id: KeyId = r.take(32)?.try_into().expect("32 bytes");
-            let sig = r.take(HYBRID_SIG_BYTES)?.to_vec();
+            let scheme = if format == FORMAT_2 {
+                level_scheme(r.u8()?)?
+            } else {
+                Scheme::Hybrid
+            };
+            let sig = r.take(scheme.signature_bytes())?.to_vec();
             if out.signatures.last().is_some_and(|(last, _)| *last >= id) {
                 return Err(bad("signatures must be in strictly ascending key-id order"));
             }
@@ -303,10 +376,15 @@ impl SignedRoot {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
+        let format_2 = self.root.format() == FORMAT_2;
         let mut out = self.signed.clone();
         out.push(self.signatures.len() as u8);
         for (id, sig) in &self.signatures {
             out.extend_from_slice(id);
+            if format_2 {
+                let scheme = Scheme::hybrid_from_signature_len(sig.len()).expect("checked");
+                out.push(level_byte(scheme));
+            }
             out.extend_from_slice(sig);
         }
         out
@@ -318,7 +396,12 @@ impl SignedRoot {
         let public = key
             .verify_key()
             .to_hybrid_bytes()
-            .ok_or_else(|| bad("signing keys must be hybrid (Ed25519 + ML-DSA-65)"))?;
+            .ok_or_else(|| bad("signing keys must be hybrid (Ed25519 + ML-DSA)"))?;
+        if key.scheme() == Scheme::Hybrid87 && self.root.format() == FORMAT_1 {
+            return Err(bad(
+                "lists only ML-DSA-65 keys, so it can't carry an ML-DSA-87 signature",
+            ));
+        }
         let id = key_id(&public);
         let at = match self.signatures.binary_search_by(|(k, _)| k.cmp(&id)) {
             Ok(_) => return Err(bad("is already signed by this key")),
@@ -340,12 +423,10 @@ impl SignedRoot {
         for &k in &by.root.root_keys {
             let id = &ids[k as usize];
             if let Ok(at) = self.signatures.binary_search_by(|(s, _)| s.cmp(id)) {
-                by.verifiers[k as usize].verify_for(
-                    &self.signed,
-                    &self.signatures[at].1,
-                    Scheme::Hybrid,
-                    Purpose::Root,
-                )?;
+                let sig = &self.signatures[at].1;
+                let scheme = Scheme::hybrid_from_signature_len(sig.len())
+                    .ok_or_else(|| bad("holds a signature of the wrong length"))?;
+                by.verifiers[k as usize].verify_for(&self.signed, sig, scheme, Purpose::Root)?;
                 count += 1;
             }
         }
@@ -450,7 +531,7 @@ pub fn root_from_spec(
     let index_of = |k: VerifyKey, keys: &mut Vec<Vec<u8>>| -> Result<u8, PackError> {
         let raw = k
             .to_hybrid_bytes()
-            .ok_or_else(|| bad("keys must be hybrid (Ed25519 + ML-DSA-65)"))?;
+            .ok_or_else(|| bad("keys must be hybrid (Ed25519 + ML-DSA)"))?;
         if let Some(i) = keys.iter().position(|x| *x == raw) {
             return Ok(i as u8);
         }
@@ -560,7 +641,11 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
 
     fn key() -> (SignKey, Vec<u8>) {
-        let k = SignKey::generate(Scheme::Hybrid).unwrap();
+        key_of(Scheme::Hybrid)
+    }
+
+    fn key_of(scheme: Scheme) -> (SignKey, Vec<u8>) {
+        let k = SignKey::generate(scheme).unwrap();
         let raw = k.verify_key().to_hybrid_bytes().unwrap();
         (k, raw)
     }
@@ -806,7 +891,7 @@ mod tests {
                 "p.pub" => &rp,
                 _ => return Err(bad("no such key")),
             };
-            VerifyKey::from_hybrid_bytes(raw)
+            VerifyKey::from_hybrid_bytes(key_scheme(raw)?, raw)
         };
         let spec = "# fleet root\nversion 3\nexpires-in 86400\nthreshold 2\nroot-key b.pub\nroot-key a.pub\n\nrole planes keys p.pub prefixes planes/ extra.env\n";
         let root = root_from_spec(spec, NOW, &read).unwrap();
@@ -829,5 +914,138 @@ mod tests {
         ] {
             assert!(root_from_spec(bad_spec, NOW, &read).is_err(), "{bad_spec}");
         }
+    }
+
+    #[test]
+    fn all_ml_dsa_65_roots_keep_format_1() {
+        let (a, ra) = key();
+        let (_, rr) = key();
+        let root = root_of(1, 1, &[&ra], &[&rr]);
+        assert_eq!(root.format(), FORMAT_1);
+        let bytes = signed(root, &[&a]).to_bytes();
+        assert_eq!(bytes[3], 1);
+        // No level bytes: header 4 + 16 + count 1, two keys, threshold and
+        // root indices 3, roles (count 1 + "r0" 3 + keys 2 + "p0/" 1 + 4),
+        // signature count 1, one signature (key id 32 + 3373).
+        assert_eq!(bytes.len(), 21 + 2 * 1984 + 3 + 11 + 1 + 32 + 3373);
+    }
+
+    #[test]
+    fn ml_dsa_87_roots_are_format_2_and_round_trip() {
+        let (a, ra) = key_of(Scheme::Hybrid87);
+        let (b, rb) = key();
+        let (_, rr) = key_of(Scheme::Hybrid87);
+        let root = root_of(1, 2, &[&ra, &rb], &[&rr]);
+        assert_eq!(root.format(), FORMAT_2);
+        let s = signed(root, &[&a, &b]);
+        let bytes = s.to_bytes();
+        assert_eq!(bytes[3], 2);
+        assert_eq!(bytes[21], LEVEL_87, "first key's level byte");
+        let back = SignedRoot::parse(&bytes).unwrap();
+        assert_eq!(back.to_bytes(), bytes);
+        back.check_self().unwrap();
+        let lens: Vec<usize> = back.signatures.iter().map(|(_, s)| s.len()).collect();
+        assert!(lens.contains(&4691) && lens.contains(&3373), "{lens:?}");
+        for i in (0..bytes.len()).step_by(89).chain([bytes.len() - 1]) {
+            let mut bad = bytes.clone();
+            bad[i] ^= 0x01;
+            let ok = SignedRoot::parse(&bad).and_then(|r| r.check_self());
+            assert!(ok.is_err(), "byte {i} changed but the root passed");
+        }
+    }
+
+    #[test]
+    fn rotation_from_ml_dsa_65_to_ml_dsa_87_keys() {
+        let (a, ra) = key();
+        let (b, rb) = key();
+        let (c, rc) = key_of(Scheme::Hybrid87);
+        let (d, rd) = key_of(Scheme::Hybrid87);
+        let (_, rr) = key();
+        let (_, rr87) = key_of(Scheme::Hybrid87);
+        let v1 = signed(root_of(1, 2, &[&ra, &rb], &[&rr]), &[&a, &b]);
+        let v2 = signed(root_of(2, 2, &[&rc, &rd], &[&rr87]), &[&a, &b, &c, &d]);
+        let v2 = SignedRoot::parse(&v2.to_bytes()).unwrap();
+        v1.check_successor(&v2).unwrap();
+        // The new root keys alone are not enough: the old root must approve.
+        let new_only = signed(root_of(2, 2, &[&rc, &rd], &[&rr87]), &[&c, &d]);
+        assert!(v1.check_successor(&new_only).is_err());
+        // The role key the devices now trust is ML-DSA-87.
+        let signers = v2.signers_for("p0/x");
+        assert_eq!(signers.len(), 1);
+        assert_eq!(signers[0].0.scheme(), Scheme::Hybrid87);
+    }
+
+    #[test]
+    fn a_format_1_root_refuses_an_ml_dsa_87_signature() {
+        let (_, ra) = key();
+        let (_, rr) = key();
+        let (k87, _) = key_of(Scheme::Hybrid87);
+        let mut s = SignedRoot::new(root_of(1, 1, &[&ra], &[&rr])).unwrap();
+        let err = s.add_signature(&k87).unwrap_err().to_string();
+        assert!(err.contains("can't carry an ML-DSA-87 signature"), "{err}");
+    }
+
+    #[test]
+    fn format_2_level_bytes_are_checked() {
+        let (a, ra) = key_of(Scheme::Hybrid87);
+        let (_, rr) = key();
+        let bytes = signed(root_of(1, 1, &[&ra], &[&rr]), &[&a]).to_bytes();
+        // Unknown levels for a key.
+        for level in [0, 3, 5, 64, 66, 86, 88, 255] {
+            let mut bad = bytes.clone();
+            bad[21] = level;
+            assert!(SignedRoot::parse(&bad).is_err(), "key level {level}");
+        }
+        // The signature's level byte: after count, the key id.
+        let sig_level = bytes.len() - 4691 - 1;
+        assert_eq!(bytes[sig_level], LEVEL_87);
+        for level in [LEVEL_65, 0, 86] {
+            let mut bad = bytes.clone();
+            bad[sig_level] = level;
+            assert!(SignedRoot::parse(&bad).is_err(), "signature level {level}");
+        }
+        // Format 2 with only ML-DSA-65 keys is not canonical.
+        let (b, rb) = key();
+        let f1 = SignedRoot::new(root_of(1, 1, &[&rb], &[&rr]))
+            .unwrap()
+            .to_bytes();
+        let mut f2 = f1[..21].to_vec();
+        f2[3] = 2;
+        f2.push(LEVEL_65);
+        f2.extend_from_slice(&f1[21..21 + 1984]);
+        f2.push(LEVEL_65);
+        f2.extend_from_slice(&f1[21 + 1984..]);
+        let err = SignedRoot::parse(&f2).err().expect("refused").to_string();
+        assert!(err.contains("canonical"), "{err}");
+        let _ = b;
+        // Unknown formats.
+        let mut f3 = bytes.clone();
+        f3[3] = 3;
+        assert!(SignedRoot::parse(&f3).is_err());
+    }
+
+    #[test]
+    fn mixed_keys_in_a_spec_root() {
+        let (_, ra) = key_of(Scheme::Hybrid87);
+        let (_, rp) = key();
+        let read = |p: &str| -> Result<VerifyKey, PackError> {
+            let raw = match p {
+                "a.pub" => &ra,
+                "p.pub" => &rp,
+                _ => return Err(bad("no such key")),
+            };
+            VerifyKey::from_hybrid_bytes(key_scheme(raw)?, raw)
+        };
+        let spec = "version 1
+expires-in 86400
+threshold 1
+root-key a.pub
+role planes keys p.pub prefixes planes/
+";
+        let root = root_from_spec(spec, NOW, &read).unwrap();
+        assert_eq!(root.format(), FORMAT_2);
+        assert_eq!(root.keys[0].len(), HYBRID_87_PUBLIC_BYTES);
+        assert_eq!(root.keys[1].len(), HYBRID_PUBLIC_BYTES);
+        assert!(key_scheme(&[0u8; 100]).is_err());
     }
 }

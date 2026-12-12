@@ -13,7 +13,8 @@
 //!       | count x entry | signature
 //! entry = name length u8 | name | release u64 BE | SHA-256 of the pack 32
 //! flags: bit 0 = hybrid signature (Ed25519 64 + ML-DSA-65 3309 bytes);
-//!        without it, Ed25519 only. Other bits must be 0.
+//!        without it, Ed25519 only. bit 1 (with bit 0) = the ML-DSA half
+//!        is ML-DSA-87 (4627 bytes). Other bits must be 0.
 //! ```
 //!
 //! The signature covers every byte before it (header and flags included),
@@ -27,7 +28,8 @@
 //! strictly ascending name order (so no duplicate names) and no hash may
 //! appear twice; versions, expiry and releases start at 1; no byte may
 //! follow the last entry. A device additionally refuses:
-//!  - an Ed25519-only manifest when its verify key is hybrid (no downgrade);
+//!  - a manifest whose signature scheme differs from its hybrid verify
+//!    key's (no downgrade; see `signing`);
 //!  - a manifest older than its minimum manifest version (rollback);
 //!  - an expired manifest, or any manifest when its clock is not set
 //!    (freeze attack); the clock is injected (`Clock`) so tests can move it;
@@ -45,7 +47,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const MAGIC: &[u8; 3] = b"SPM";
 const VERSION: u8 = 1;
 pub(crate) const HYBRID: u8 = 0b1;
-pub(crate) const KNOWN_FLAGS: u8 = HYBRID;
+/// With HYBRID: the ML-DSA half is ML-DSA-87.
+pub(crate) const ML_DSA_87: u8 = 0b10;
+
+/// The flags byte for `scheme` (manifests and Merkle roots).
+pub(crate) fn scheme_flags(scheme: Scheme) -> u8 {
+    match scheme {
+        Scheme::Ed25519 => 0,
+        Scheme::Hybrid => HYBRID,
+        Scheme::Hybrid87 => HYBRID | ML_DSA_87,
+    }
+}
+
+/// The reverse of `scheme_flags`: only the three bytes it writes are
+/// accepted (modelled in `formal/Formal/Schemes.lean`, `manifestScheme`).
+pub(crate) fn scheme_of_flags(flags: u8) -> Result<Scheme, PackError> {
+    Scheme::ALL
+        .into_iter()
+        .find(|&s| scheme_flags(s) == flags)
+        .ok_or_else(|| PackError::Format("unknown manifest flags".into()))
+}
 pub const HASH_BYTES: usize = 32;
 /// Most packs one manifest may list.
 pub const MAX_ENTRIES: usize = 1024;
@@ -58,7 +79,7 @@ pub(crate) const ENTRY_FIXED_BYTES: usize = 1 + 8 + HASH_BYTES;
 /// Largest manifest accepted, signature included (~108 KiB).
 pub const MAX_MANIFEST_BYTES: usize = HEADER_BYTES
     + MAX_ENTRIES * (ENTRY_FIXED_BYTES + MAX_NAME_BYTES)
-    + crate::signing::HYBRID_SIG_BYTES;
+    + crate::signing::MAX_SIG_BYTES;
 /// Longest lifetime a manifest may have: a captured manifest can be
 /// replayed (frozen) for at most this long. The build server won't sign a
 /// longer one, and a device refuses one that expires further ahead than
@@ -235,10 +256,7 @@ impl Manifest {
         );
         out.extend_from_slice(MAGIC);
         out.push(VERSION);
-        out.push(match scheme {
-            Scheme::Hybrid => HYBRID,
-            Scheme::Ed25519 => 0,
-        });
+        out.push(scheme_flags(scheme));
         out.extend_from_slice(&self.version.to_be_bytes());
         out.extend_from_slice(&self.expires.to_be_bytes());
         out.extend_from_slice(&(self.entries.len() as u16).to_be_bytes());
@@ -375,15 +393,7 @@ pub fn verify(
             bytes[3]
         )));
     }
-    let flags = bytes[4];
-    if flags & !KNOWN_FLAGS != 0 {
-        return Err(PackError::Format("unknown manifest flags".into()));
-    }
-    let scheme = if flags & HYBRID != 0 {
-        Scheme::Hybrid
-    } else {
-        Scheme::Ed25519
-    };
+    let scheme = scheme_of_flags(bytes[4])?;
     let sig_bytes = scheme.signature_bytes();
     if bytes.len() < HEADER_BYTES + sig_bytes {
         return Err(PackError::Signature("truncated manifest signature".into()));
@@ -516,8 +526,8 @@ mod tests {
     }
 
     #[test]
-    fn layout_and_round_trip_both_schemes() {
-        for s in [Scheme::Hybrid, Scheme::Ed25519] {
+    fn layout_and_round_trip_every_scheme() {
+        for s in Scheme::ALL {
             let (k, v) = keys(s);
             let (m, a, b) = sample();
             let bytes = m.to_signed_bytes(&k).unwrap();
@@ -526,10 +536,7 @@ mod tests {
                 bytes.len(),
                 HEADER_BYTES + 2 * ENTRY_FIXED_BYTES + names + s.signature_bytes()
             );
-            assert_eq!(
-                &bytes[..5],
-                &[b'S', b'P', b'M', 1, (s == Scheme::Hybrid) as u8]
-            );
+            assert_eq!(&bytes[..5], &[b'S', b'P', b'M', 1, scheme_flags(s)]);
             let got = ok(&bytes, &v).unwrap();
             assert_eq!(got.manifest, m);
             assert_eq!(got.scheme, s);
@@ -805,7 +812,10 @@ mod tests {
         };
         assert!(ok(&edit(0, b"SPK"), &v).is_err(), "pack magic");
         assert!(ok(&edit(3, &[2]), &v).is_err(), "format version");
-        assert!(ok(&edit(4, &[HYBRID | 2]), &v).is_err(), "unknown flag");
+        // Unknown bits, and the ML-DSA-87 bit without the hybrid bit.
+        for flags in [HYBRID | 4, HYBRID | 0x80, ML_DSA_87, 0xff] {
+            assert!(ok(&edit(4, &[flags]), &v).is_err(), "flags {flags:#04x}");
+        }
         assert!(ok(&edit(5, &0u64.to_be_bytes()), &v).is_err(), "version 0");
         assert!(ok(&edit(13, &0u64.to_be_bytes()), &v).is_err(), "no expiry");
     }
@@ -834,5 +844,41 @@ mod tests {
             hex(&pack_hash(b"abc")),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn manifest_flags_are_canonical() {
+        assert_eq!(Scheme::ALL.map(scheme_flags), [0, 1, 3]);
+        for f in 0..=255u8 {
+            match scheme_of_flags(f) {
+                Ok(s) => assert_eq!(scheme_flags(s), f),
+                Err(_) => assert!(![0, 1, 3].contains(&f), "{f}"),
+            }
+        }
+    }
+
+    #[test]
+    fn manifest_levels_never_stand_in_for_each_other() {
+        let (k65, v65) = keys(Scheme::Hybrid);
+        let (k87, v87) = keys(Scheme::Hybrid87);
+        let (kc, _) = keys(Scheme::Ed25519);
+        let m = sample().0;
+        let b65 = m.to_signed_bytes(&k65).unwrap();
+        let b87 = m.to_signed_bytes(&k87).unwrap();
+        let bc = m.to_signed_bytes(&kc).unwrap();
+        assert_eq!(ok(&b87, &v87).unwrap().scheme, Scheme::Hybrid87);
+        for bytes in [&b65, &bc] {
+            let err = ok(bytes, &v87).unwrap_err().to_string();
+            assert!(err.contains("requires ed25519+ml-dsa-87"), "{err}");
+        }
+        let err = ok(&b87, &v65).unwrap_err().to_string();
+        assert!(err.contains("requires ed25519+ml-dsa-65"), "{err}");
+        // The level bit is signed: clearing or setting it fails.
+        let mut cleared = b87.clone();
+        cleared[4] = HYBRID;
+        let mut set = b65.clone();
+        set[4] = HYBRID | ML_DSA_87;
+        assert!(ok(&cleared, &v87).is_err() && ok(&cleared, &v65).is_err());
+        assert!(ok(&set, &v87).is_err() && ok(&set, &v65).is_err());
     }
 }

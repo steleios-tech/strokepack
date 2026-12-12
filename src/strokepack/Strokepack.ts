@@ -38,13 +38,32 @@ export interface Unpacked {
 }
 
 export type SignatureStatus = "verified" | "unchecked" | "none";
-/** Ed25519 only, or hybrid Ed25519 + ML-DSA-65 (post-quantum). */
-export type SignatureScheme = "ed25519" | "ed25519+ml-dsa-65" | "none";
+/** Ed25519 only, or hybrid Ed25519 + ML-DSA-65 or ML-DSA-87 (post-quantum). */
+export type SignatureScheme =
+	| "ed25519"
+	| "ed25519+ml-dsa-65"
+	| "ed25519+ml-dsa-87"
+	| "none";
 const SCHEMES: readonly SignatureScheme[] = [
 	"ed25519",
 	"ed25519+ml-dsa-65",
+	"ed25519+ml-dsa-87",
 	"none",
 ];
+
+/**
+ * Whether a device whose verify key has scheme `key` may accept a pack or
+ * manifest signed with `signed`: a hybrid key takes only its own scheme
+ * (no downgrade, and no ML-DSA half it can't check).
+ */
+export function schemeAccepted(
+	key: SignatureScheme,
+	signed: SignatureScheme,
+): boolean {
+	if (key === "ed25519+ml-dsa-65" || key === "ed25519+ml-dsa-87")
+		return signed === key;
+	return true;
+}
 
 /** One pack listed in an update manifest, under the name a device asks for. */
 export interface ManifestEntry {
@@ -311,8 +330,9 @@ export function validPackName(name: unknown): string {
 /**
  * Signing keys (files). The build server signs with the private key;
  * devices verify with the public key and then accept only signed packs.
- * `strokepack sign-keygen` makes hybrid Ed25519 + ML-DSA-65 keys: a device
- * with a hybrid public key accepts only packs carrying both signatures.
+ * `strokepack sign-keygen` makes hybrid Ed25519 + ML-DSA-65 keys
+ * (`--ml-dsa-87` for ML-DSA-87): a device with a hybrid public key accepts
+ * only packs carrying both signatures, at its own ML-DSA level.
  */
 export interface SigningKeys {
 	signKey?: string;
@@ -512,7 +532,7 @@ export class StrokepackCli {
 				"pack not covered by the manifest",
 			);
 		}
-		if (key === "ed25519+ml-dsa-65" && pack !== key) {
+		if (!schemeAccepted(key, pack)) {
 			throw new UpdateError(
 				"signature_failed",
 				"manifest lacks the post-quantum signature this device requires",
@@ -584,7 +604,7 @@ export class StrokepackCli {
 		if (this.keys.verifyKey !== undefined && signature !== "verified") {
 			throw new UpdateError("signature_failed", "pack signature not verified");
 		}
-		if (key === "ed25519+ml-dsa-65" && pack !== key) {
+		if (!schemeAccepted(key, pack)) {
 			throw new UpdateError(
 				"signature_failed",
 				"pack lacks the post-quantum signature this device requires",

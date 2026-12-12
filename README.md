@@ -2,7 +2,7 @@
 
 **Signed, encrypted, post-quantum software updates with a formally verified core.**
 
-strokepack packs a release into an archive written as base-3 "strokes" (`\` `|` `/`). It compresses and encrypts the archive, signs it with hybrid Ed25519 + ML-DSA-65 signatures, and numbers it so a device can refuse older releases. One signed Merkle manifest can cover a whole fleet, and each device checks only its own short proof. The core rules (exact encoding, lossless packing, sound Merkle proofs, threshold key rotation) are machine-checked in Lean 4.
+strokepack packs a release into an archive written as base-3 "strokes" (`\` `|` `/`). It compresses and encrypts the archive, signs it with hybrid Ed25519 + ML-DSA-65 signatures (or ML-DSA-87, `sign-keygen --ml-dsa-87`), and numbers it so a device can refuse older releases. One signed Merkle manifest can cover a whole fleet, and each device checks only its own short proof. The core rules (exact encoding, lossless packing, sound Merkle proofs, threshold key rotation) are machine-checked in Lean 4.
 
 Open source under the Apache License 2.0. Built in Rust. Source and issues: <https://github.com/steleios-tech/strokepack>
 
@@ -63,7 +63,7 @@ strokepack is at version 0.1. Before you rely on it, know what it does not do:
 - **It has had no independent security audit,** and neither has the ML-DSA library it uses. The hybrid rule means Ed25519 must verify too.
 - **It has no fleet server, dashboard or A/B installer.** It secures the package; pair it with your device agent.
 - **It has no transparency log.**
-- **It uses ML-DSA-65.** CNSA 2.0 specifies ML-DSA-87.
+- **It is not CNSA 2.0 compliant.** ML-DSA-87, the level CNSA 2.0 specifies, is available with `--ml-dsa-87`, but strokepack hashes with SHA-256 and its cryptographic modules are not FIPS 140-3 validated.
 
 The [security model](docs/security.md) has the full list.
 

@@ -86,7 +86,7 @@ The decoded bytes of a pack:
 | 5 | 8 | release number (u64, not 0). Present only if flag bit 4 is set. |
 | next | 4 + 16 + 12 or 12 | encryption header. Present only if flag bit 1 is set. |
 | next | rest | payload |
-| end − S | S | signature. Present only if flag bit 5 is set. S is 64 or 3,373. |
+| end − S | S | signature. Present only if flag bit 5 is set. S is 64, 3,373 or 4,691. |
 
 ### Flags
 
@@ -98,18 +98,19 @@ The decoded bytes of a pack:
 | 3 | `0x08` | keyed | Encrypted with a key file, not a passphrase. Requires bit 1. |
 | 4 | `0x10` | released | An 8-byte release number follows the flags. |
 | 5 | `0x20` | signed | A signature follows the payload. |
-| 6 | `0x40` | hybrid | The signature is Ed25519 + ML-DSA-65, not Ed25519 alone. Requires bit 5. |
-| 7 | `0x80` | (reserved) | Must be 0. |
+| 6 | `0x40` | hybrid | The signature is Ed25519 + ML-DSA, not Ed25519 alone. Requires bit 5. |
+| 7 | `0x80` | ml-dsa-87 | The ML-DSA half is ML-DSA-87, not ML-DSA-65. Requires bit 6. |
 
 A reader refuses:
 
 - an unknown version;
-- any unknown flag bit;
-- `keyed` without `encrypted`, or `hybrid` without `signed`;
+- `keyed` without `encrypted`, `hybrid` without `signed`, or `ml-dsa-87` without `hybrid`;
 - a release number of 0;
 - data that is too short for the fields its flags announce.
 
-The CLI writes `released` only together with `encrypted`. A pack with none of bits 2 to 6 set is byte-for-byte what earlier builds wrote.
+Of the eight settings of bits 5 to 7, exactly four are valid: unsigned (none set), Ed25519 (bit 5), hybrid ML-DSA-65 (bits 5 and 6) and hybrid ML-DSA-87 (bits 5, 6 and 7). `formal/Formal/Schemes.lean` proves that the reader accepts only these and reads each as its own scheme.
+
+The CLI writes `released` only together with `encrypted`. A pack with none of bits 2 to 7 set is byte-for-byte what earlier builds wrote. Readers that predate bit 7 refuse packs that set it, so an ML-DSA-87 pack never reaches a device that can't check it.
 
 ### Encryption header
 
@@ -142,15 +143,16 @@ If bit 5 is set, the signature covers **every byte before it**: header, flags, r
 |---|---|---|
 | Ed25519 | 64 | Ed25519 signature |
 | Hybrid (bit 6) | 3,373 | Ed25519 signature (64), then ML-DSA-65 signature (3,309) |
+| Hybrid ML-DSA-87 (bits 6 and 7) | 4,691 | Ed25519 signature (64), then ML-DSA-87 signature (4,627) |
 
-The flags are inside the signed bytes, so clearing bit 6 to strip the post-quantum half breaks the Ed25519 signature too.
+The flags are inside the signed bytes, so clearing bit 6 to strip the post-quantum half, or bit 7 to claim the other level, breaks the Ed25519 signature too. Every scheme has a different signature length.
 
 ## Signatures in general
 
 The same rules apply to packs, manifests, Merkle roots and trust roots.
 
 - **Ed25519** signs the message directly, with no context. Verification is strict: non-canonical signatures are refused, and so are weak (small-order) public keys. Each signed structure starts with its own magic (`SPK`, `SPM`, `SPR`, `SPT`), so a signature for one kind can never pass as another.
-- **ML-DSA-65** (FIPS 204) signs with hedged (randomized) signing and a context string for each purpose:
+- **ML-DSA-65 or ML-DSA-87** (FIPS 204), as the key says, signs with hedged (randomized) signing and a context string for each purpose:
 
 | Purpose | ML-DSA context |
 |---|---|
@@ -159,7 +161,7 @@ The same rules apply to packs, manifests, Merkle roots and trust roots.
 | Merkle root | `strokepack/merkle-root/v1` |
 | Trust root | `strokepack/root/v1` |
 
-- **Hybrid verification** needs both signatures to be valid. A hybrid verify key refuses an Ed25519-only signature (no downgrade). An Ed25519-only verify key checks only the Ed25519 half of a hybrid signature.
+- **Hybrid verification** needs both signatures to be valid, and the signature's ML-DSA level must be the verify key's. A hybrid verify key refuses an Ed25519-only signature (no downgrade); an ML-DSA-87 key refuses an ML-DSA-65 signature, and an ML-DSA-65 key refuses an ML-DSA-87 signature, whose ML-DSA half it can't check. An Ed25519-only verify key checks only the Ed25519 half of a hybrid signature of either level. `formal/Formal/Schemes.lean` proves these rules (`accepts_iff`).
 
 ## Key files
 
@@ -169,7 +171,7 @@ Key files are text, not strokes.
 
 **Ed25519-only signing or verify key** (`sign-keygen --classic`): the same layout. The private file holds the 32-byte seed; the public file holds the 32-byte public key.
 
-**Hybrid keys** (`sign-keygen`): three lines, each ending in LF or CRLF (the last may have no line ending):
+**Hybrid keys** (`sign-keygen`, or `sign-keygen --ml-dsa-87`): three lines, each ending in LF or CRLF (the last may have no line ending). The third line's label names the ML-DSA level:
 
 ```text
 strokepack sign-key v1
@@ -182,6 +184,8 @@ strokepack verify-key v1
 ed25519 <64 hex: Ed25519 public key>
 ml-dsa-65 <3904 hex: ML-DSA-65 public key, 1952 bytes>
 ```
+
+With `--ml-dsa-87` the third lines are `ml-dsa-87 <64 hex: FIPS 204 KeyGen seed>` and `ml-dsa-87 <5184 hex: ML-DSA-87 public key, 2592 bytes>`.
 
 Fields of the wrong length, non-hex characters and all-zero fields are refused. Up to 8,192 bytes are read.
 
@@ -229,12 +233,12 @@ entry = name length u8 | name | release u64 | SHA-256 of the pack 32
 |---|---|---|
 | 0 | 3 | magic `SPM` |
 | 3 | 1 | format version, `1` |
-| 4 | 1 | flags: bit 0 = hybrid signature; all other bits must be 0 |
+| 4 | 1 | flags: `0` Ed25519, `1` hybrid ML-DSA-65, `3` hybrid ML-DSA-87 (bit 0 = hybrid, bit 1 = ML-DSA-87); every other value is refused |
 | 5 | 8 | manifest version (from 1) |
 | 13 | 8 | expiry, Unix seconds UTC (from 1) |
 | 21 | 2 | entry count, 1 to 1,024 |
 | 23 | … | entries |
-| end − S | S | signature over every byte before it, 64 or 3,373 bytes |
+| end − S | S | signature over every byte before it, 64, 3,373 or 4,691 bytes |
 
 Each entry:
 
@@ -279,7 +283,7 @@ The **proof file**:
 | 3 | magic `SPP` |
 | 1 | version, `1` |
 | 55 | root block |
-| 64 or 3,373 | signature over the root block |
+| 64, 3,373 or 4,691 | signature over the root block |
 | 2 | this entry's index (u16) |
 | 41 + n | the entry, encoded as in a list manifest (n = name length) |
 | 1 | depth: number of siblings, at most 10 |
@@ -299,30 +303,33 @@ A reader verifies the root block's signature before it reads anything after it. 
 A signed list of the keys a device trusts and what each key may sign. See [trust roots](trust-roots.md).
 
 ```text
-"SPT" | version 1 | root version u64 | expires u64
-  | key count u8 (1-16) | keys: hybrid public key (Ed25519 32 | ML-DSA 1952)
+"SPT" | format 1 or 2 | root version u64 | expires u64
+  | key count u8 (1-16) | keys: [level u8] hybrid public key
+      (Ed25519 32 | ML-DSA-65 1952, or ML-DSA-87 2592)
   | threshold u8 | root key count u8 | root key indices u8 (ascending)
   | role count u8 (0-16) | roles, ascending by name:
       name length u8 | name | key count u8 | key indices u8 (ascending)
       | prefix count u8 (1-16) | prefixes: length u8 | prefix
   | signature count u8 (0-32) | signatures, ascending by key id:
-      key id 32 | hybrid signature 3373
+      key id 32 | [level u8] | hybrid signature (3373, or 4691)
 ```
+
+**Format 1** has no level bytes: every key and signature is ML-DSA-65. A root whose keys are all ML-DSA-65 is always written in format 1. **Format 2** is written when any key is ML-DSA-87: each key and each signature then starts with a level byte, `65` or `87`, which sets its length. Format 2 can mix levels, so the ML-DSA-65 root keys of the current root can sign a new root that moves the fleet to ML-DSA-87 keys. A format-1 root can't hold an ML-DSA-87 signature. A format-2 file whose keys are all ML-DSA-65 is not canonical and is refused.
 
 | Field | Size | Rules |
 |---|---|---|
 | magic | 3 | `SPT` |
-| format version | 1 | `1` |
+| format version | 1 | `1` or `2` (see above) |
 | root version | 8 | from 1 |
 | expires | 8 | Unix seconds, from 1 |
 | key count | 1 | 1 to 16 |
-| keys | count × 1,984 | raw hybrid public keys: Ed25519 (32) then ML-DSA-65 (1,952). Distinct. |
+| keys | count × 1,984 (format 1), or per key 1 + 1,984 or 1 + 2,624 (format 2) | raw hybrid public keys: Ed25519 (32) then ML-DSA-65 (1,952) or ML-DSA-87 (2,592). Distinct. |
 | threshold | 1 | 1 to the number of root keys |
 | root key count, indices | 1 + n | 1 to 16 indices into the key list, strictly ascending |
 | role count | 1 | 0 to 16 |
 | roles | … | strictly ascending by name. Each has: a name (as a pack name); 1 to 16 key indices, ascending, none of them a root key; and 1 to 16 prefixes, each a valid pack name. |
 | signature count | 1 | 0 to 32 |
-| signatures | count × 3,405 | key id (SHA-256 of the 1,984-byte public key) then a hybrid signature, strictly ascending by key id |
+| signatures | count × 3,405 (format 1), or per signature 32 + 1 + 3,373 or 32 + 1 + 4,691 (format 2) | key id (SHA-256 of the raw public key) then a hybrid signature, strictly ascending by key id. A signature counts only if its level is its key's. |
 
 Every listed key must be used by the root role or by some role.
 

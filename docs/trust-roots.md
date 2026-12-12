@@ -7,7 +7,7 @@ A device that trusts one fixed verify key must be reflashed to replace that key,
 - **Root keys**, with a threshold (for example 2 of 3). They sign only the next trust root, never manifests, so they can stay offline.
 - **Roles.** Each role lists signing keys and the pack names they may sign manifests for. A prefix ending in `/` covers every name under it: `planes/` covers `planes/ka` but not `planes/` itself. A prefix without a trailing `/` (such as `boot.env`) covers only that exact name.
 
-All keys are hybrid (Ed25519 + ML-DSA-65); Ed25519-only keys are refused. The manifest formats (list and Merkle, see [manifests.md](manifests.md)) don't change: the device decides which keys may sign for the name it installs.
+All keys are hybrid: Ed25519 + ML-DSA-65, or Ed25519 + ML-DSA-87 (`sign-keygen --ml-dsa-87`). Ed25519-only keys are refused. One root may list keys of both levels, so a fleet can move to ML-DSA-87 by rotation: the current root keys sign a new root that lists ML-DSA-87 keys. Each key verifies only signatures of its own level. The manifest formats (list and Merkle, see [manifests.md](manifests.md)) don't change: the device decides which keys may sign for the name it installs.
 
 ## Commands
 
@@ -64,15 +64,19 @@ The TypeScript wrapper has the same operations: `trustRootSpecText`, `Strokepack
 ## File format
 
 ```text
-"SPT" | format 1 | root version u64 BE | expires u64 BE (Unix s)
-  | key count u8 (1-16) | keys: Ed25519 public 32 | ML-DSA-65 public 1952
+"SPT" | format 1 or 2 | root version u64 BE | expires u64 BE (Unix s)
+  | key count u8 (1-16) | keys: [level u8] Ed25519 public 32
+      | ML-DSA-65 public 1952 (or ML-DSA-87 public 2592)
   | threshold u8 | root key count u8 | root key indices u8 (ascending)
   | role count u8 (0-16) | roles, ascending by name:
       name length u8 | name | key count u8 | key indices u8 (ascending)
       | prefix count u8 (1-16) | prefixes: length u8 | prefix
   | signature count u8 (0-32) | signatures, ascending by key id:
-      key id 32 | Ed25519 signature 64 | ML-DSA-65 signature 3309
+      key id 32 | [level u8] | Ed25519 signature 64
+      | ML-DSA-65 signature 3309 (or ML-DSA-87 signature 4627)
 ```
+
+A root whose keys are all ML-DSA-65 is format 1, with no level bytes. A root that lists any ML-DSA-87 key is format 2: every key and every signature starts with its level byte, `65` or `87`. A format-1 root can't carry an ML-DSA-87 signature, so `root-sign` refuses an ML-DSA-87 key on an all-ML-DSA-65 root.
 
 The signatures cover every byte before the signature count, with their own ML-DSA context (`strokepack/root/v1`), so a root signature can never pass for a pack or manifest signature. Parsing is strict:
 

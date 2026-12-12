@@ -106,8 +106,8 @@ fn empty_and_zero_trust_roots_are_refused() {
     zero_key.extend(std::iter::repeat_n(0u8, HYBRID_PUBLIC_BYTES));
     zero_key.extend_from_slice(&[1, 1, 0, 0, 0]);
     assert!(SignedRoot::parse(&zero_key).is_err());
-    assert!(VerifyKey::from_hybrid_bytes(&[]).is_err());
-    assert!(VerifyKey::from_hybrid_bytes(&[0; HYBRID_PUBLIC_BYTES]).is_err());
+    assert!(VerifyKey::from_hybrid_bytes(Scheme::Hybrid, &[]).is_err());
+    assert!(VerifyKey::from_hybrid_bytes(Scheme::Hybrid, &[0; HYBRID_PUBLIC_BYTES]).is_err());
 }
 
 #[test]

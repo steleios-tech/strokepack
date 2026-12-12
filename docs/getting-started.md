@@ -99,7 +99,7 @@ Encryption keys are shared: any device that can decrypt a pack can also make one
 strokepack sign-keygen ./keys/release.sign ./keys/release.pub
 ```
 
-This makes a **hybrid** key pair (Ed25519 + ML-DSA-65). Add `--classic` for Ed25519 only.
+This makes a **hybrid** key pair (Ed25519 + ML-DSA-65). Add `--ml-dsa-87` for Ed25519 + ML-DSA-87 (NIST security category 5), or `--classic` for Ed25519 only. Every other command reads the level from the key file.
 
 Sign while you pack:
 
@@ -113,7 +113,7 @@ Verify while you unpack. With a verify key set, an unsigned pack, or one signed 
 strokepack unpack app-v2.spk - --verify-key ./keys/release.pub
 ```
 
-The log line reports `"signature":"verified"` and `"signature_scheme":"ed25519+ml-dsa-65"`.
+The log line reports `"signature":"verified"` and `"signature_scheme":"ed25519+ml-dsa-65"` (`ed25519+ml-dsa-87` with ML-DSA-87 keys).
 
 ## 6. Try the smaller packed form
 

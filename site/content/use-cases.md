@@ -38,8 +38,8 @@ The Cyber Resilience Act's main obligations apply from 11 December 2027, and its
 
 Infrastructure, utility and defence-adjacent devices often stay in service for 10 to 20 years. ML-DSA is standardised in [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), and NSA's CNSA 2.0 calls for an early move to post-quantum signatures for software and firmware.
 
-- **Fits now:** every signature can be hybrid Ed25519 + ML-DSA-65. Both must verify, so a break in either algorithm alone does not forge an update.
-- **You still need:** if you must meet CNSA 2.0 exactly, note that it specifies ML-DSA-87; strokepack uses ML-DSA-65 today. The implementations are not FIPS 140-3 validated.
+- **Fits now:** every signature can be hybrid Ed25519 + ML-DSA-65, or Ed25519 + ML-DSA-87 (NIST category 5) for the highest assurance. Both must verify, so a break in either algorithm alone does not forge an update.
+- **You still need:** ML-DSA-87 is the level CNSA 2.0 specifies, but CNSA 2.0 also calls for SHA-384 or SHA-512, and strokepack hashes with SHA-256. The implementations are not FIPS 140-3 validated.
 
 ### Satellites, remote sensors and low-bandwidth links
 

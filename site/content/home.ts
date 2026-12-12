@@ -56,9 +56,9 @@ export type IotIcon = "signal" | "offline" | "shield" | "clock";
 export const STRENGTHS: Strength[] = [
 	{
 		title: "Post-quantum signatures, today",
-		body: "Every pack and manifest can carry a hybrid Ed25519 + ML-DSA-65 signature. Both halves must verify, so a flaw in either algorithm alone does not break you.",
+		body: "Every pack and manifest can carry a hybrid Ed25519 + ML-DSA signature, at ML-DSA-65 or the stronger ML-DSA-87. Both halves must verify, so a flaw in either algorithm alone does not break you.",
 		evidence:
-			"Checked against 70 official NIST ACVP test vectors, plus malformed-signature edge cases.",
+			"Checked against 140 official NIST ACVP test vectors for both levels, plus malformed-signature edge cases.",
 		link: "docs/security.html",
 	},
 	{
@@ -148,7 +148,7 @@ export const STEPS: { title: string; body: string }[] = [
 
 export const NUMBERS: { value: string; label: string }[] = [
 	{ value: "6", label: "languages that read the sealed index format" },
-	{ value: "70", label: "NIST ML-DSA test vectors checked" },
+	{ value: "140", label: "NIST ML-DSA test vectors checked" },
 	{ value: "46", label: "Unicode language planes round-tripped" },
 	{ value: "0", label: "sorry in the Lean proofs" },
 ];
@@ -178,7 +178,7 @@ export const LIMITS: string[] = [
 	"No independent security audit yet. The ML-DSA library it uses (RustCrypto ml-dsa 0.1.3) is not audited either; the hybrid rule means Ed25519 must also verify.",
 	"No fleet server, dashboard or A/B installer. strokepack secures the package; pair it with your device agent.",
 	"No transparency log. Pair it with Sigstore Rekor if you need a public record.",
-	"ML-DSA-65, not the ML-DSA-87 that CNSA 2.0 specifies, and no FIPS 140-3 validated module.",
+	"Not CNSA 2.0 compliant: ML-DSA-87 is available, but hashing is SHA-256 and there is no FIPS 140-3 validated module.",
 	"The Lean proofs cover the rules and formats, not the compiled Rust code; signatures are assumed secure in the proofs.",
 	"One manifest version is shared by all roles on a device, so a stolen role key can block that device's later manifests until its state is reset.",
 ];

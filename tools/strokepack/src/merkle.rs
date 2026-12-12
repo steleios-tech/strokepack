@@ -29,10 +29,10 @@
 
 use crate::error::PackError;
 use crate::manifest::{
-    self, Clock, ENTRY_FIXED_BYTES, Entry, HASH_BYTES, HYBRID, KNOWN_FLAGS, MAX_ENTRIES,
-    MAX_NAME_BYTES, Manifest, Policy, Reader, Verified,
+    self, Clock, ENTRY_FIXED_BYTES, Entry, HASH_BYTES, MAX_ENTRIES, MAX_NAME_BYTES, Manifest,
+    Policy, Reader, Verified, scheme_flags, scheme_of_flags,
 };
-use crate::signing::{HYBRID_SIG_BYTES, Purpose, Scheme, SignKey, VerifyKey};
+use crate::signing::{MAX_SIG_BYTES, Purpose, Scheme, SignKey, VerifyKey};
 use sha2::{Digest, Sha256};
 
 pub const ROOT_MAGIC: &[u8; 3] = b"SPR";
@@ -44,7 +44,7 @@ pub const ROOT_BYTES: usize = 55;
 pub const MAX_DEPTH: usize = 10;
 pub const MAX_PROOF_BYTES: usize = 4
     + ROOT_BYTES
-    + HYBRID_SIG_BYTES
+    + MAX_SIG_BYTES
     + 2
     + ENTRY_FIXED_BYTES
     + MAX_NAME_BYTES
@@ -127,10 +127,7 @@ fn root_block(m: &Manifest, scheme: Scheme, root: &Hash) -> Vec<u8> {
     let mut out = Vec::with_capacity(ROOT_BYTES);
     out.extend_from_slice(ROOT_MAGIC);
     out.push(VERSION);
-    out.push(match scheme {
-        Scheme::Hybrid => HYBRID,
-        Scheme::Ed25519 => 0,
-    });
+    out.push(scheme_flags(scheme));
     out.extend_from_slice(&m.version.to_be_bytes());
     out.extend_from_slice(&m.expires.to_be_bytes());
     out.extend_from_slice(&(m.entries.len() as u16).to_be_bytes());
@@ -198,15 +195,7 @@ pub fn verify_proof(
     if &block[..3] != ROOT_MAGIC || block[3] != VERSION {
         return Err(PackError::Format("not a strokepack manifest root".into()));
     }
-    let flags = block[4];
-    if flags & !KNOWN_FLAGS != 0 {
-        return Err(PackError::Format("unknown manifest flags".into()));
-    }
-    let scheme = if flags & HYBRID != 0 {
-        Scheme::Hybrid
-    } else {
-        Scheme::Ed25519
-    };
+    let scheme = scheme_of_flags(block[4])?;
     let sig_end = 4 + ROOT_BYTES + scheme.signature_bytes();
     if bytes.len() < sig_end {
         return Err(PackError::Signature(
@@ -275,6 +264,7 @@ pub fn verify_proof(
 mod tests {
     use super::*;
     use crate::manifest::MIN_PLAUSIBLE_UNIX;
+    use crate::signing::HYBRID_SIG_BYTES;
 
     const NOW: u64 = MIN_PLAUSIBLE_UNIX + 1_000_000;
 
@@ -467,5 +457,26 @@ mod tests {
             got.manifest.entry("dev/0000").is_none(),
             "only its own entry"
         );
+    }
+
+    #[test]
+    fn ml_dsa_87_roots_round_trip_and_levels_are_kept_apart() {
+        let (k87, v87) = keys(Scheme::Hybrid87);
+        let (k65, v65) = keys(Scheme::Hybrid);
+        let m = manifest(5);
+        let (_, p87) = build_proofs(&m, &k87).unwrap();
+        let (_, p65) = build_proofs(&m, &k65).unwrap();
+        for (i, (_, bytes)) in p87.iter().enumerate() {
+            let got = check(bytes, &v87).unwrap();
+            assert_eq!(got.scheme, Scheme::Hybrid87);
+            assert_eq!(got.manifest.entries, vec![m.entries[i].clone()]);
+            assert!(bytes.len() <= MAX_PROOF_BYTES);
+        }
+        assert_eq!(p87[0].1[4 + 4], 3, "root flags: hybrid + ML-DSA-87");
+        assert!(check(&p87[0].1, &v65).is_err());
+        assert!(check(&p65[0].1, &v87).is_err());
+        let mut cleared = p87[0].1.clone();
+        cleared[4 + 4] = 1;
+        assert!(check(&cleared, &v87).is_err());
     }
 }

@@ -128,9 +128,11 @@ How a verify key treats signatures:
 |---|---|---|
 | none | any | Unpacked. The log says `"signature":"unchecked"` (signed) or `"none"`. |
 | set | none | Refused, exit 17. |
-| hybrid | hybrid | Both Ed25519 and ML-DSA-65 must verify. |
+| hybrid | hybrid, same ML-DSA level | Both Ed25519 and ML-DSA must verify. |
+| hybrid ML-DSA-87 | hybrid ML-DSA-65 | Refused, exit 17 (no downgrade). |
+| hybrid ML-DSA-65 | hybrid ML-DSA-87 | Refused, exit 17 (the key can't check an ML-DSA-87 signature). |
 | hybrid | Ed25519 only | Refused, exit 17 (no downgrade). |
-| Ed25519 | hybrid | Only the Ed25519 half is checked, so devices can move to hybrid keys one at a time. |
+| Ed25519 | hybrid (either level) | Only the Ed25519 half is checked, so devices can move to hybrid keys one at a time. |
 | Ed25519 | Ed25519 | Ed25519 must verify. |
 
 ```bash
@@ -223,16 +225,22 @@ strokepack keygen ./keys/release.key
 ## sign-keygen
 
 ```text
-strokepack sign-keygen <private> <public> [--classic]
+strokepack sign-keygen <private> <public> [--classic | --ml-dsa-87]
 ```
 
-Writes a new signing key pair: the private file for the build server and the public (verify) file for devices. By default the keys are hybrid, Ed25519 + ML-DSA-65. `--classic` makes Ed25519-only keys, for devices that can't take hybrid keys yet. Neither file is ever overwritten: if either exists, nothing is written. On Unix the private file has mode 0600.
+Writes a new signing key pair: the private file for the build server and the public (verify) file for devices. By default the keys are hybrid, Ed25519 + ML-DSA-65 (NIST security category 3). `--ml-dsa-87` makes hybrid Ed25519 + ML-DSA-87 keys (category 5, the ML-DSA level CNSA 2.0 specifies); their signatures are 4,691 bytes instead of 3,373. `--classic` makes Ed25519-only keys, for devices that can't take hybrid keys yet. The two options can't be combined. Neither file is ever overwritten: if either exists, nothing is written. On Unix the private file has mode 0600.
 
 ```bash
 strokepack sign-keygen ./keys/release.sign ./keys/release.pub
+strokepack sign-keygen ./keys/release87.sign ./keys/release87.pub --ml-dsa-87
 ```
 
-Trust roots accept only hybrid keys.
+The other commands read the level from the key file, so `pack`, `manifest`, `root-sign` and `unpack` need no extra option. Trust roots accept only hybrid keys, of either level.
+
+| Option | Effect |
+|---|---|
+| `--ml-dsa-87` | Hybrid keys with ML-DSA-87 instead of ML-DSA-65. |
+| `--classic` | Ed25519-only keys. |
 
 **Exit codes:** 0 success; 2 usage; 15 a file exists or can't be created; 1 no system randomness.
 

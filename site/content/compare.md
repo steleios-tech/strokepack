@@ -6,7 +6,7 @@ strokepack is a package format and verifier: it makes one release signed, encryp
 
 ## What strokepack does best
 
-- **Hybrid post-quantum signatures:** Ed25519 + ML-DSA-65 on packs, manifests and trust roots. Both must verify.
+- **Hybrid post-quantum signatures:** Ed25519 + ML-DSA-65, or ML-DSA-87, on packs, manifests and trust roots. Both must verify.
 - **Encryption built in:** authenticated encryption of every pack, not an add-on.
 - **One small proof per device:** RFC 6962 Merkle manifests, so each device fetches only its own path.
 - **Rotation and delegation:** threshold-signed trust roots, roles limited to name prefixes, and root keys kept apart from signing keys.
@@ -21,7 +21,7 @@ Read across a row. _n/a_ means the tool is a log, not an updater.
 | ---------------------------- | ---------------------- | --------------------- | ------------------ | --------------- | --------------------- | ------------------------ | ---------------------- | ------------ | ------------------------- |
 | Signed updates               | yes                    | yes                   | yes                | yes             | yes (verify opt-in)   | yes (X.509)              | yes                    | yes          | yes (JWS)                 |
 | Payload encryption           | yes                    | not stated            | not stated         | yes (draft)     | not stated            | yes                      | yes (AES)              | not stated   | no (do it yourself)       |
-| Post-quantum signatures      | yes (hybrid ML-DSA-65) | not stated            | not stated         | not stated      | no (RSA, ECDSA P-256) | not stated               | yes (hybrid)           | not stated   | not stated                |
+| Post-quantum signatures      | yes (hybrid ML-DSA-65 or -87) | not stated            | not stated         | not stated      | no (RSA, ECDSA P-256) | not stated               | yes (hybrid)           | not stated   | not stated                |
 | Rollback protection          | yes (release counters) | yes                   | yes                | not stated      | not stated            | not stated               | yes                    | not stated   | not stated                |
 | Threshold root rotation      | yes                    | yes                   | yes                | not stated      | not stated            | not stated               | not stated             | not stated   | partial (vendor root key) |
 | Delegated roles              | yes (name prefixes)    | yes                   | yes                | partial (draft) | not stated            | not stated               | not stated             | not stated   | no                        |
@@ -84,7 +84,7 @@ Managed updates for IoT Hub devices. It handles package and image updates, group
 - **You need A/B partitions and bootloader fallback.** strokepack does not install to partitions. Use RAUC or SWUpdate on the device.
 - **Your industry expects Uptane or SUIT.** Follow the standard; strokepack does not implement either format.
 - **You need an independent audit now.** strokepack has not been audited. TUF has.
-- **You need CNSA 2.0 exactly.** CNSA 2.0 specifies ML-DSA-87, and strokepack uses ML-DSA-65.
+- **You need CNSA 2.0 exactly.** strokepack offers ML-DSA-87, the level CNSA 2.0 specifies, but hashes with SHA-256 and has no FIPS 140-3 validated module.
 - **You want keyless signing and a public log.** Use Sigstore.
 
 See the [use cases](use-cases.md) for where strokepack fits, and the [security model](../../docs/security.md) for its exact guarantees and limits.

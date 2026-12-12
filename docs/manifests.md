@@ -1,6 +1,6 @@
 # Update manifests
 
-An update manifest lets one signature cover a whole batch of packs. A hybrid signature is 3,373 bytes, which is often larger than a small encrypted config pack. A manifest lists the SHA-256 hash and release number of each pack and is signed once, so the packs it covers need no signature of their own. This page explains the two manifest forms (a list, and a Merkle tree with one `.spp` proof per pack), the device state file, rollback and freeze protection, and the exact checks a device runs before it installs an update.
+An update manifest lets one signature cover a whole batch of packs. A hybrid signature is 3,373 bytes (4,691 with ML-DSA-87), which is often larger than a small encrypted config pack. A manifest lists the SHA-256 hash and release number of each pack and is signed once, so the packs it covers need no signature of their own. This page explains the two manifest forms (a list, and a Merkle tree with one `.spp` proof per pack), the device state file, rollback and freeze protection, and the exact checks a device runs before it installs an update.
 
 ## What a manifest is
 
@@ -31,7 +31,8 @@ Both forms use the same entries, the same signing keys and the same device check
   | count u16 BE | count x entry | signature
 entry = name length u8 | name | release u64 BE | SHA-256 of the pack (32)
 flags: bit 0 = hybrid signature (Ed25519 64 + ML-DSA-65 3309 bytes);
-       without it, Ed25519 only. Other bits must be 0.
+       without it, Ed25519 only. bit 1 (with bit 0) = the ML-DSA half
+       is ML-DSA-87 (4627 bytes). Only 0, 1 and 3 are accepted.
 ```
 
 The signature covers every byte before it. Entries are sorted by name.
@@ -159,7 +160,7 @@ Use `--trust <trusted-root>` instead of `--verify-key` to check against a trust 
 2. **Fix the time.** The device's time is the latest of its clock, the time floor and `--start-time`.
 3. **Read the manifest.** Oversized files are refused before any work.
 4. **Choose the keys.** With `--verify-key`, that one key. With `--trust`, the trusted root must be signed by its own threshold, unexpired and expire at most 3 years ahead; then the keys of every role that covers `--name` are candidates. No covering role means refusal.
-5. **Check the signature first.** Nothing after the signed part is read until the signature verifies. A hybrid key refuses an Ed25519-only manifest (no downgrade). Each signature type has its own ML-DSA context string (`strokepack/manifest/v1`, `strokepack/merkle-root/v1`), so a pack or trust-root signature can't pass as a manifest signature.
+5. **Check the signature first.** Nothing after the signed part is read until the signature verifies. A hybrid key accepts only a signature of its own ML-DSA level: it refuses an Ed25519-only manifest (no downgrade), an ML-DSA-87 key refuses an ML-DSA-65 manifest, and an ML-DSA-65 key refuses an ML-DSA-87 one. Each signature type has its own ML-DSA context string (`strokepack/manifest/v1`, `strokepack/merkle-root/v1`), so a pack or trust-root signature can't pass as a manifest signature.
 6. **Parse strictly.** Exact counts, names in strictly ascending order, no repeated hash, no trailing bytes. For a Merkle proof: the index is in range, the proof has exactly the leaf's depth, and the entry and siblings rebuild the signed root exactly.
 7. **Check expiry, lifetime and version** against the device's time and the stored minimum.
 8. **Match the pack.** The name must be listed, the pack's SHA-256 must equal the entry's hash, its header release must equal the entry's release, and the release must be at least `--min-release`. This stops mix-and-match: a genuine pack listed under another name is refused.
