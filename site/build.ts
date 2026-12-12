@@ -10,7 +10,7 @@ import {
 	STRENGTHS,
 	USE_CASES_TEASER,
 } from "./content/home.ts";
-import { DOCS, NAV, PAGES, SITE } from "./site.config.ts";
+import { DOCS, FOOTER, NAV, PAGES, SITE } from "./site.config.ts";
 import { ClientBundler, packageVersion } from "./src/ClientBundler.ts";
 import { PrismCodeRenderer } from "./src/CodeBlock.ts";
 import { HOSTED_HEADERS, renderHeadersFile } from "./src/HostHeaders.ts";
@@ -39,6 +39,7 @@ try {
 		docs: DOCS,
 		pages: PAGES,
 		nav: NAV,
+		footer: FOOTER,
 		home: {
 			hero: HERO,
 			strengths: STRENGTHS,

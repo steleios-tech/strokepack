@@ -11,7 +11,13 @@ import { dirname, join, posix, resolve, sep } from "node:path";
 import type { DocPage, DocSection } from "../site.config.ts";
 import { checkRepoUrl } from "./GithubLink";
 import { type HomeContent, HomePage } from "./HomePage.ts";
-import { Layout, type NavLink, rel } from "./Layout.ts";
+import {
+	type FooterColumn,
+	Layout,
+	type NavLink,
+	rel,
+	repoLink,
+} from "./Layout.ts";
 import {
 	type CodeRenderer,
 	type LinkResolver,
@@ -34,6 +40,7 @@ export interface SiteInput {
 	docs: DocSection[];
 	pages: DocPage[];
 	nav: NavLink[];
+	footer: FooterColumn[];
 	home: HomeContent;
 }
 
@@ -156,6 +163,24 @@ export class SiteBuilder {
 		} catch (e) {
 			problems.push(`home: ${e instanceof Error ? e.message : String(e)}`);
 		}
+		for (const col of input.footer) {
+			if (col.links.length === 0)
+				problems.push(`footer: column "${col.title}" has no links`);
+			for (const l of col.links) {
+				if ("out" in l) {
+					if (!outs.has(l.out))
+						problems.push(`footer: links to unknown page ${l.out}`);
+				} else {
+					try {
+						repoLink(input.site.repo, l.repoPath);
+					} catch (e) {
+						problems.push(
+							`footer: ${e instanceof Error ? e.message : String(e)}`,
+						);
+					}
+				}
+			}
+		}
 		if (problems.length > 0) throw new BuildError(problems);
 
 		this.cleanOut(input.outDir, input.repoRoot);
@@ -174,6 +199,7 @@ export class SiteBuilder {
 			copyright: input.site.copyright,
 			repo: input.site.repo,
 			nav: input.nav,
+			footer: input.footer,
 		};
 
 		this.write(

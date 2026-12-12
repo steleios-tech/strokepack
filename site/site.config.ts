@@ -1,3 +1,4 @@
+import type { FooterColumn } from "./src/Layout.ts";
 /**
  * The site map. Every page is listed here; the build fails if a listed source
  * is missing, and links between Markdown files resolve only to listed pages.
@@ -98,6 +99,42 @@ export const PAGES: DocPage[] = [
 ];
 
 /** Top navigation: label and output path. */
+/** Footer columns: pages of this site (out) or paths inside the GitHub repository (repoPath). */
+export const FOOTER: FooterColumn[] = [
+	{
+		title: "Documentation",
+		links: [
+			{ label: "Getting started", out: "docs/getting-started.html" },
+			{ label: "CLI reference", out: "docs/cli.html" },
+			{ label: "Pack format", out: "docs/pack-format.html" },
+			{ label: "Manifests & Merkle proofs", out: "docs/manifests.html" },
+			{ label: "Trust roots & roles", out: "docs/trust-roots.html" },
+			{ label: "Readers in six languages", out: "docs/readers.html" },
+		],
+	},
+	{
+		title: "Security",
+		links: [
+			{ label: "Security model", out: "docs/security.html" },
+			{ label: "Formal proofs (Lean 4)", out: "docs/proofs.html" },
+			{ label: "Vulnerability policy", out: "docs/security-policy.html" },
+			{ label: "Report a vulnerability", repoPath: "/security/advisories/new" },
+		],
+	},
+	{
+		title: "Project",
+		links: [
+			{ label: "Use cases", out: "use-cases.html" },
+			{ label: "Compare", out: "compare.html" },
+			{ label: "Thesis", out: "docs/thesis.html" },
+			{ label: "Contributing", out: "docs/contributing.html" },
+			{ label: "Source code", repoPath: "" },
+			{ label: "Report an issue", repoPath: "/issues/new/choose" },
+			{ label: "Changelog", repoPath: "/blob/main/CHANGELOG.md" },
+		],
+	},
+];
+
 export const NAV: { label: string; out: string }[] = [
 	{ label: "Docs", out: "docs/getting-started.html" },
 	{ label: "Use cases", out: "use-cases.html" },

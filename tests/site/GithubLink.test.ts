@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { checkRepoUrl, GITHUB_MARK } from "../../site/src/GithubLink";
+import { repoLink } from "../../site/src/Layout";
 
 describe("checkRepoUrl", () => {
 	test.each([
@@ -34,5 +35,41 @@ describe("checkRepoUrl", () => {
 	test("the mark is a decorative inline SVG with no links or scripts", () => {
 		expect(GITHUB_MARK).toContain('aria-hidden="true"');
 		expect(GITHUB_MARK).not.toMatch(/script|href|url\(/i);
+	});
+});
+
+describe("repoLink", () => {
+	const repo = "https://github.com/o/r";
+	test.each([
+		["", "https://github.com/o/r"],
+		["/issues", "https://github.com/o/r/issues"],
+		["/blob/main/LICENSE", "https://github.com/o/r/blob/main/LICENSE"],
+		[
+			"/security/advisories/new",
+			"https://github.com/o/r/security/advisories/new",
+		],
+	])("builds %p", (path, url) => {
+		expect(repoLink(repo, path)).toBe(url);
+	});
+
+	test.each([
+		"issues",
+		"/",
+		"//evil.example",
+		"/../x",
+		"/a/../b",
+		"/.hidden",
+		"/a b",
+		"/a?x=1",
+		"/a#x",
+		"/a/",
+	])("refuses %p", (path) => {
+		expect(() => repoLink(repo, path)).toThrow("invalid repository path");
+	});
+
+	test("refuses a bad repository address too", () => {
+		expect(() => repoLink("https://evil.example/o/r", "/issues")).toThrow(
+			"not a GitHub repository address",
+		);
 	});
 });

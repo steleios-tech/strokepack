@@ -2,6 +2,7 @@ import { posix } from "node:path";
 import { checkRepoUrl, GITHUB_MARK } from "./GithubLink";
 import { escapeHtml } from "./Html.ts";
 import type { Heading } from "./Markdown.ts";
+import { RUST_LOGO } from "./RustLogo";
 
 /**
  * The page shell. Pages are fully static: one stylesheet and one small
@@ -15,6 +16,23 @@ export const CSP =
 export interface NavLink {
 	label: string;
 	out: string;
+}
+
+/** A footer link: a page of this site (`out`) or a path inside the GitHub repository (`repoPath`). */
+export type FooterLink =
+	| { label: string; out: string }
+	| { label: string; repoPath: string };
+
+export interface FooterColumn {
+	title: string;
+	links: FooterLink[];
+}
+
+/** A path inside the repository, such as "/issues" or "/blob/main/LICENSE": plain segments only. */
+export function repoLink(repo: string, path: string): string {
+	if (path !== "" && !/^(\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/.test(path))
+		throw new Error(`invalid repository path: ${path}`);
+	return `${checkRepoUrl(repo)}${path}`;
 }
 
 export interface SidebarSection {
@@ -36,6 +54,7 @@ export interface PageModel {
 	/** The project's GitHub repository, https://github.com/<owner>/<repo>. */
 	repo: string;
 	nav: NavLink[];
+	footer: FooterColumn[];
 	sidebar?: SidebarSection[];
 	headings?: Heading[];
 	/** "home" pages get the wide layout without sidebars. */
@@ -96,15 +115,40 @@ ${(p.modules ?? []).map((m) => `<script type="module" src="${asset(m)}"></script
 ${p.kind === "doc" ? this.docBody(p) : `<main id="main" class="${p.kind}">${p.bodyHtml}</main>`}
 <footer class="foot">
 <div class="foot-inner">
-<p><strong>${escapeHtml(p.siteName)}</strong> is open source under the ${escapeHtml(p.license)} license.</p>
-<p>${escapeHtml(p.copyright)}</p>
-<p>Source code and issues: <a href="${repo}" target="_blank" rel="noopener noreferrer">${repo.replace("https://", "")}</a></p>
-<p>Static site, no tracking, no cookies, no third-party requests.</p>
+<div class="foot-brand">
+<a class="brand" href="${escapeHtml(rel(p.out, "index.html"))}"><span class="brand-mark" aria-hidden="true">\\|/</span> ${escapeHtml(p.siteName)}</a>
+<p class="foot-tagline">${escapeHtml(p.tagline)}</p>
+<p class="foot-badges"><span class="badge badge-rust">${RUST_LOGO}Built in Rust</span><span class="badge">${escapeHtml(p.license)}</span></p>
+<a class="gh-link foot-gh" href="${repo}" target="_blank" rel="noopener noreferrer">${GITHUB_MARK}<span>Star or follow on GitHub</span></a>
+</div>
+<nav class="foot-cols" aria-label="Footer">
+${p.footer.map((col) => this.footerColumn(p, col)).join("\n")}
+</nav>
+</div>
+<div class="foot-bottom">
+<div class="foot-bottom-inner">
+<p>${escapeHtml(p.copyright)} Licensed under <a href="${escapeHtml(repoLink(p.repo, "/blob/main/LICENSE"))}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.license)}</a>.</p>
+<p>No tracking, no cookies, no third-party requests.</p>
+<p class="foot-version">v${escapeHtml(p.version)}</p>
+</div>
 </div>
 </footer>
 </body>
 </html>
 `;
+	}
+
+	private footerColumn(p: PageModel, col: FooterColumn): string {
+		const items = col.links
+			.map((l) => {
+				if ("out" in l) {
+					const current = l.out === p.out ? ' aria-current="page"' : "";
+					return `<li><a href="${escapeHtml(rel(p.out, l.out))}"${current}>${escapeHtml(l.label)}</a></li>`;
+				}
+				return `<li><a class="ext" href="${escapeHtml(repoLink(p.repo, l.repoPath))}" target="_blank" rel="noopener noreferrer">${escapeHtml(l.label)}</a></li>`;
+			})
+			.join("");
+		return `<div class="foot-col"><h2>${escapeHtml(col.title)}</h2><ul>${items}</ul></div>`;
 	}
 
 	private docBody(p: PageModel): string {

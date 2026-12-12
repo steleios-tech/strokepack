@@ -116,11 +116,31 @@ describe("layout", () => {
 			copyright: "© 2026 <A&B>",
 			repo: "https://github.com/o/r",
 			nav: [{ label: "Docs", out: "docs/x.html" }],
+			footer: [
+				{
+					title: "Docs <&>",
+					links: [
+						{ label: "Here", out: "docs/x.html" },
+						{ label: "Home", out: "index.html" },
+						{ label: "Issues", repoPath: "/issues" },
+					],
+				},
+			],
 			kind: "page",
 		});
 		expect(html).toContain(`content="${CSP.replaceAll("'", "&#39;")}"`);
 		expect(html).toContain("<title>&lt;x&gt; &quot;y&quot; · s</title>");
-		expect(html).toContain("<p>© 2026 &lt;A&amp;B&gt;</p>");
+		expect(html).toContain("<p>© 2026 &lt;A&amp;B&gt; Licensed under");
+		expect(html).toContain(
+			'href="https://github.com/o/r/blob/main/LICENSE" target="_blank"',
+		);
+		// Footer: escaped titles, relative links, current page marked, repo links open a new tab.
+		expect(html).toContain("<h2>Docs &lt;&amp;&gt;</h2>");
+		expect(html).toContain('<a href="x.html" aria-current="page">Here</a>');
+		expect(html).toContain('<a href="../index.html">Home</a>');
+		expect(html).toContain(
+			'<a class="ext" href="https://github.com/o/r/issues" target="_blank" rel="noopener noreferrer">Issues</a>',
+		);
 		expect(html).toContain(
 			'<a class="gh-link" href="https://github.com/o/r" target="_blank" rel="noopener noreferrer">',
 		);
@@ -174,6 +194,15 @@ describe("site builder", () => {
 				{ src: "docs/compare.md", out: "compare.html", label: "C" },
 			],
 			nav: [{ label: "Docs", out: "docs/a.html" }],
+			footer: [
+				{
+					title: "F",
+					links: [
+						{ label: "A", out: "docs/a.html" },
+						{ label: "Code", repoPath: "" },
+					],
+				},
+			],
 			home: {
 				hero: {
 					eyebrow: "e",
@@ -223,11 +252,31 @@ describe("site builder", () => {
 		// Every link that opens a new tab must also cut the opener and referrer.
 		for (const tag of home.match(/<a [^>]*target="_blank"[^>]*>/g) ?? [])
 			expect(tag).toContain('rel="noopener noreferrer"');
-		expect(home.match(/target="_blank"/g)?.length).toBe(4);
+		// Header, hero button, closing "View on GitHub", footer "Star", footer "Code" link and licence.
+		expect(home.match(/target="_blank"/g)?.length).toBe(6);
 		expect(home).toContain("Offline");
 		expect(home).toContain("&lt;b&gt;");
 		expect(home).not.toContain("<b>");
 		expect(home).toContain('<script type="module" src="assets/sphere.js">');
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("footer links to unknown pages, bad repo paths and empty columns fail the build", () => {
+		const { root, input } = make();
+		input.footer = [
+			{ title: "Bad", links: [{ label: "Gone", out: "docs/nope.html" }] },
+			{ title: "Repo", links: [{ label: "Up", repoPath: "/../evil" }] },
+			{ title: "Empty", links: [] },
+		];
+		try {
+			builder.build(input);
+			throw new Error("build should have failed");
+		} catch (e) {
+			const p = (e as BuildError).problems.join("\n");
+			expect(p).toContain("footer: links to unknown page docs/nope.html");
+			expect(p).toContain("footer: invalid repository path: /../evil");
+			expect(p).toContain('footer: column "Empty" has no links');
+		}
 		rmSync(root, { recursive: true, force: true });
 	});
 

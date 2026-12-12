@@ -898,20 +898,171 @@ figure.code code {
 /* ---- footer ------------------------------------------------------------- */
 
 .foot {
-	border-top: 1px solid var(--line);
+	position: relative;
+	margin-top: 48px;
 	background: var(--bg-alt);
 	color: var(--muted);
 	font-size: 14px;
 }
 
+/* A thin brand-gradient rule across the top of the footer. */
+.foot::before {
+	content: "";
+	position: absolute;
+	inset: 0 0 auto;
+	height: 3px;
+	background: var(--grad);
+}
+
 .foot-inner {
 	max-width: 1320px;
 	margin: 0 auto;
-	padding: 28px 24px;
+	padding: 48px 24px 32px;
+	display: grid;
+	grid-template-columns: minmax(0, 1.3fr) minmax(0, 2fr);
+	gap: 48px;
 }
 
-.foot p {
-	margin: 4px 0;
+/* The home page ends on a full-width band, so the footer follows it directly. */
+main.home + .foot {
+	margin-top: 0;
+}
+
+.foot-brand .brand {
+	font-size: 20px;
+	line-height: 1;
+}
+
+.foot-tagline {
+	margin: 12px 0 16px;
+	max-width: 380px;
+	line-height: 1.6;
+}
+
+.foot-badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 0 0 16px;
+}
+
+.foot .gh-link.foot-gh {
+	margin-left: 0;
+}
+
+.foot-cols {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 32px;
+}
+
+.foot-col h2 {
+	margin: 0 0 12px;
+	font-size: 13px;
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--fg);
+}
+
+.foot-col ul {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.foot-col li {
+	margin: 0 0 8px;
+}
+
+.foot a {
+	color: var(--muted);
+	text-decoration: none;
+}
+
+.foot a:hover,
+.foot a:focus-visible {
+	color: var(--accent);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+.foot-col a[aria-current="page"] {
+	color: var(--fg);
+	font-weight: 600;
+}
+
+/* External links get a small arrow so it is clear they leave the site. */
+.foot-col a.ext::after {
+	content: " \2197";
+	font-size: 0.85em;
+}
+
+.foot-bottom {
+	border-top: 1px solid var(--line);
+}
+
+.foot-bottom-inner {
+	max-width: 1320px;
+	margin: 0 auto;
+	padding: 16px 24px;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 10px;
+	align-items: center;
+	justify-content: center;
+	text-align: center;
+	font-size: 13px;
+}
+
+/* A dot between the items while they share a line. */
+.foot-bottom-inner p + p::before {
+	content: "\00b7";
+	margin-right: 10px;
+}
+
+.foot-bottom-inner p {
+	margin: 0;
+}
+
+.foot-bottom-inner a {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+.foot-bottom-inner .foot-version {
+	font-family: var(--mono);
+}
+
+@media (max-width: 900px) {
+	.foot-inner {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 32px;
+	}
+
+	/* Stacked lines instead of a row that wraps with a dot at a line start. */
+	.foot-bottom-inner {
+		flex-direction: column;
+	}
+
+	.foot-bottom-inner p + p::before {
+		content: none;
+	}
+}
+
+@media (max-width: 560px) {
+	.foot-inner {
+		padding: 36px 16px 24px;
+	}
+
+	.foot-cols {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 24px 16px;
+	}
+
+	.foot-bottom-inner {
+		padding: 14px 16px;
+	}
 }
 
 /* ---- responsive --------------------------------------------------------- */
