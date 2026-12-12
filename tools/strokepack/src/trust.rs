@@ -1141,7 +1141,25 @@ role planes keys p.pub prefixes planes/
             assert_eq!(back.root.hash, hash);
             assert_eq!(back.to_bytes(), bytes);
             back.check_self().unwrap();
-            for i in 0..bytes.len() {
+            // Every byte the suite shapes (the header, the signature count,
+            // each key id and level byte) and a stride through the key and
+            // signature blobs: flipping all ~8 KB under three suites, each
+            // flip a full hybrid verify, took minutes in a debug build.
+            let mut shaped: Vec<usize> = (0..64).collect();
+            let mut at = s.signed.len();
+            shaped.push(at);
+            at += 1;
+            for (id, sig) in &s.signatures {
+                let head = id.as_bytes().len() + usize::from(s.root.has_levels());
+                shaped.extend(at..at + head);
+                at += head + sig.len();
+            }
+            assert_eq!(at, bytes.len(), "layout walk");
+            let stride = (0..bytes.len()).step_by(61).chain([bytes.len() - 1]);
+            let mut flips: Vec<usize> = shaped.into_iter().chain(stride).collect();
+            flips.sort_unstable();
+            flips.dedup();
+            for i in flips {
                 let mut bad = bytes.clone();
                 bad[i] ^= 1;
                 let ok = SignedRoot::parse(&bad).and_then(|r| r.check_self());
