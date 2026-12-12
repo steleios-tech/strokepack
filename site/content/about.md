@@ -2,6 +2,10 @@
 
 strokepack is created and maintained by **Stephen Williams**, founder of STELEIOS Technologies.
 
+## Background
+
+Stephen has worked in the industry for more than two decades, with global innovation hubs, media houses and financial institutions, including Siemens, the BBC and several banks.
+
 ## The project
 
 Stephen began working on the concept in the third quarter of 2025. The idea grew into strokepack: a package format and verifier that makes each software release signed, encrypted, numbered and checkable offline, built for IoT and embedded devices that must stay secure for years in the field.

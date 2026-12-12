@@ -205,7 +205,7 @@ export const SEO: SeoConfig = {
 		"about.html": {
 			title: "Stephen Williams, creator of strokepack",
 			description:
-				"strokepack is created and maintained by Stephen Williams, founder of STELEIOS Technologies, who began the concept in Q3 2025.",
+				"strokepack is created by Stephen Williams, founder of STELEIOS Technologies, with more than 20 years in industry at Siemens, the BBC and banks.",
 			keywords: [
 				"Stephen Williams",
 				"STELEIOS Technologies",
