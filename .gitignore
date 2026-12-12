@@ -56,3 +56,12 @@ tools/sfi/java/.gradle/
 *.pem
 *.sign
 *.state
+
+# feedback service data: database, visitor secret, GeoIP data
+*.db
+*.db-wal
+*.db-shm
+*.secret
+server/data/
+dbip-*.csv
+dbip-*.csv.gz

@@ -98,7 +98,14 @@ export const PAGES: DocPage[] = [
 	},
 	{ src: "site/content/compare.md", out: "compare.html", label: "Compare" },
 	{ src: "site/content/about.md", out: "about.html", label: "About" },
+	{ src: "site/content/privacy.md", out: "privacy.html", label: "Privacy" },
 ];
+
+/** The feedback form (feedback.html) and the pages it links to. */
+export const FEEDBACK = {
+	privacy: "privacy.html",
+	security: "docs/security-policy.html",
+};
 
 /** Top navigation: label and output path. */
 /** Footer columns: pages of this site (out) or paths inside the GitHub repository (repoPath). */
@@ -126,6 +133,7 @@ export const FOOTER: FooterColumn[] = [
 	{
 		title: "Project",
 		links: [
+			{ label: "Send feedback", out: "feedback.html" },
 			{ label: "About the creator", out: "about.html" },
 			{ label: "Use cases", out: "use-cases.html" },
 			{ label: "Compare", out: "compare.html" },
@@ -134,6 +142,7 @@ export const FOOTER: FooterColumn[] = [
 			{ label: "Source code", repoPath: "" },
 			{ label: "Report an issue", repoPath: "/issues/new/choose" },
 			{ label: "Changelog", repoPath: "/blob/main/CHANGELOG.md" },
+			{ label: "Privacy", out: "privacy.html" },
 		],
 	},
 ];
@@ -144,6 +153,7 @@ export const NAV: { label: string; out: string }[] = [
 	{ label: "Compare", out: "compare.html" },
 	{ label: "Security", out: "docs/security.html" },
 	{ label: "Proofs", out: "docs/proofs.html" },
+	{ label: "Feedback", out: "feedback.html" },
 ];
 
 /**
@@ -217,6 +227,17 @@ export const SEO: SeoConfig = {
 				"STELEIOS Technologies",
 				"strokepack creator",
 			],
+		},
+		"feedback.html": {
+			title: "Send feedback on strokepack",
+			description:
+				"Tell the maintainer of strokepack what works, what is missing and what would stop you using it for OTA updates.",
+			keywords: ["strokepack feedback", "early users"],
+		},
+		"privacy.html": {
+			title: "Privacy at strokepack.io",
+			description:
+				"No cookies and no third-party requests. What strokepack.io stores: anonymous daily counts, countries, and the feedback you send.",
 		},
 		"use-cases.html": {
 			title: "strokepack use cases: firmware, automotive, medical, offline",

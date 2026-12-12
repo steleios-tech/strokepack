@@ -159,6 +159,9 @@ describe("layout", () => {
 		expect(html).toContain('href="../assets/style.css"');
 		expect(CSP).toContain("default-src 'none'");
 		expect(CSP).not.toContain("unsafe-inline");
+		// Scripts may talk to this site only (feedback and counts); forms never post anywhere.
+		expect(CSP).toContain("connect-src 'self'");
+		expect(CSP).toContain("form-action 'none'");
 	});
 });
 
@@ -396,6 +399,56 @@ describe("site builder", () => {
 			alt: "Preview",
 		};
 		expect(fail()).toContain("seo: other.png is not in the static folder");
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("the feedback page is built with its form, linked pages and sitemap entry", () => {
+		const { root, input } = make();
+		input.feedback = {
+			privacy: "use-cases.html",
+			security: "docs/security.html",
+		};
+		const report = builder.build(input);
+		expect(report.pages).toBe(9);
+		const html = readFileSync(join(root, "dist", "feedback.html"), "utf8");
+		expect(html).toContain(
+			'<form id="feedback-form" class="fb-form" novalidate>',
+		);
+		expect(html).toContain('<option value="evaluating">');
+		expect(html).toContain('maxlength="5000"');
+		expect(html).toContain('<a href="use-cases.html">privacy notice</a>');
+		expect(html).toContain(
+			'<a href="docs/security.html">vulnerability policy</a>',
+		);
+		expect(html).toContain(
+			'href="https://github.com/steleios-tech/strokepack/issues/new/choose"',
+		);
+		// The honeypot is hidden from people and skipped by the keyboard.
+		expect(html).toContain('<div class="hp" aria-hidden="true">');
+		expect(html).toContain('tabindex="-1"');
+		// If sending fails, a hidden note offers GitHub issues instead.
+		expect(html).toContain('<p id="fb-fallback" class="note" hidden>');
+		expect(readFileSync(join(root, "dist", "sitemap.xml"), "utf8")).toContain(
+			"<loc>https://example.org/feedback.html</loc>",
+		);
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("the feedback page needs its privacy and security pages to exist", () => {
+		const { root, input } = make();
+		input.feedback = { privacy: "privacy.html", security: "docs/nope.html" };
+		try {
+			builder.build(input);
+			throw new Error("build should have failed");
+		} catch (e) {
+			const p = (e as BuildError).problems.join("\n");
+			expect(p).toContain(
+				"feedback: privacy page privacy.html is not a page of the site",
+			);
+			expect(p).toContain(
+				"feedback: security page docs/nope.html is not a page of the site",
+			);
+		}
 		rmSync(root, { recursive: true, force: true });
 	});
 

@@ -47,6 +47,7 @@ export const RELEASE: ReleaseManifest = {
 		"docs/",
 		"formal/",
 		"site/",
+		"server/",
 		"release/",
 		"bench/hilbert-order.ts",
 		"bench/results/hilbert-order.json",

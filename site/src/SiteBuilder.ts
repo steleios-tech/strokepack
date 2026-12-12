@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join, posix, resolve, sep } from "node:path";
 import type { DocPage, DocSection } from "../site.config.ts";
+import { FeedbackPage } from "./FeedbackPage.ts";
 import { checkRepoUrl } from "./GithubLink";
 import { type HomeContent, HomePage } from "./HomePage.ts";
 import {
@@ -46,7 +47,11 @@ export interface SiteInput {
 	footer: FooterColumn[];
 	seo: SeoConfig;
 	home: HomeContent;
+	/** The feedback form page (feedback.html), linking to these pages. Omit for no form. */
+	feedback?: { privacy: string; security: string };
 }
+
+const FEEDBACK_OUT = "feedback.html";
 
 export interface BuildReport {
 	pages: number;
@@ -84,6 +89,7 @@ export class SiteBuilder {
 		const all = [...input.docs.flatMap((s) => s.pages), ...input.pages];
 		const bySrc = new Map<string, DocPage>();
 		const outs = new Set<string>(["index.html"]);
+		if (input.feedback) outs.add(FEEDBACK_OUT);
 		for (const p of all) {
 			this.checkRelative(p.src, "source");
 			this.checkRelative(p.out, "output");
@@ -166,6 +172,29 @@ export class SiteBuilder {
 			);
 		} catch (e) {
 			problems.push(`home: ${e instanceof Error ? e.message : String(e)}`);
+		}
+		let feedbackHtml = "";
+		if (input.feedback) {
+			const f = input.feedback;
+			for (const [what, out] of [
+				["privacy", f.privacy],
+				["security", f.security],
+			] as const)
+				if (!outs.has(out))
+					problems.push(
+						`feedback: ${what} page ${out} is not a page of the site`,
+					);
+			try {
+				feedbackHtml = new FeedbackPage().render({
+					privacy: rel(FEEDBACK_OUT, f.privacy),
+					security: rel(FEEDBACK_OUT, f.security),
+					issues: repoLink(checkRepoUrl(input.site.repo), "/issues/new/choose"),
+				});
+			} catch (e) {
+				problems.push(
+					`feedback: ${e instanceof Error ? e.message : String(e)}`,
+				);
+			}
 		}
 		const seo = new Seo(input.seo);
 		problems.push(...seo.problems(outs));
@@ -258,6 +287,24 @@ export class SiteBuilder {
 				modules: ["sphere.js"],
 			}),
 		);
+		if (input.feedback)
+			this.write(
+				input.outDir,
+				FEEDBACK_OUT,
+				this.layout.render({
+					...common,
+					out: FEEDBACK_OUT,
+					title: "Send feedback",
+					description: `Tell the maintainer of ${input.site.name} what works, what is missing and what would stop you using it.`,
+					seo: seo.head(
+						FEEDBACK_OUT,
+						`Tell the maintainer of ${input.site.name} what works, what is missing and what would stop you using it.`,
+						input.site.name,
+					),
+					bodyHtml: feedbackHtml,
+					kind: "page",
+				}),
+			);
 		for (const { page, doc } of rendered) {
 			const isDoc = docOuts.has(page.out);
 			this.write(
@@ -289,10 +336,17 @@ export class SiteBuilder {
 		for (const f of staticFiles)
 			copyFileSync(join(input.staticDir, f), join(input.outDir, f));
 		// For search engines: every page, and where to find the list.
-		const pageOuts = ["index.html", ...rendered.map((r) => r.page.out)];
+		const pageOuts = [
+			"index.html",
+			...(input.feedback ? [FEEDBACK_OUT] : []),
+			...rendered.map((r) => r.page.out),
+		];
 		writeFileSync(join(input.outDir, "sitemap.xml"), seo.sitemap(pageOuts));
 		writeFileSync(join(input.outDir, "robots.txt"), seo.robots());
-		return { pages: rendered.length + 1, unlinked };
+		return {
+			pages: rendered.length + 1 + (input.feedback ? 1 : 0),
+			unlinked,
+		};
 	}
 
 	private checkRelative(p: string, what: string): void {
