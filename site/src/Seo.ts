@@ -16,9 +16,20 @@ export interface PageSeo {
 	keywords?: string[];
 }
 
+/** The link-preview picture (LinkedIn, X, Slack): a PNG at the site root. */
+export interface SeoImage {
+	/** File name at the site root, such as "og-image.png". */
+	path: string;
+	width: number;
+	height: number;
+	/** Text for people who cannot see the picture. */
+	alt: string;
+}
+
 export interface SeoConfig {
 	/** The public origin, https://host with no path and no trailing slash. */
 	url: string;
+	image?: SeoImage;
 	author: string;
 	keywords: string[];
 	/** Per-page overrides, keyed by output path such as "compare.html". */
@@ -36,6 +47,7 @@ export interface SeoHead {
 	siteName: string;
 	/** JSON-LD for this page, already serialised safely, or "". */
 	jsonLd: string;
+	image?: { url: string; width: number; height: number; alt: string };
 }
 
 export interface SoftwareFacts {
@@ -116,6 +128,33 @@ export function checkKeywords(words: string[], where: string): string[] {
 	return words;
 }
 
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** Checks the preview picture's settings, and that `bytes` is a PNG of exactly the stated size. */
+export function checkImage(img: SeoImage, bytes: Uint8Array): void {
+	if (!/^[a-z0-9][a-z0-9-]{0,60}\.png$/.test(img.path))
+		throw new Error(`image path must be a plain .png file name: ${img.path}`);
+	for (const [k, v] of [
+		["width", img.width],
+		["height", img.height],
+	] as const)
+		if (!Number.isInteger(v) || v < 200 || v > 4096)
+			throw new Error(`image ${k} must be a whole number from 200 to 4096`);
+	if (img.alt.trim() === "" || img.alt.length > 300 || CONTROL.test(img.alt))
+		throw new Error(
+			"image alt text must be 1 to 300 characters, no control characters",
+		);
+	if (bytes.length < 24 || PNG_SIGNATURE.some((b, i) => bytes[i] !== b))
+		throw new Error(`${img.path} is not a PNG file`);
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const w = view.getUint32(16);
+	const h = view.getUint32(20);
+	if (w !== img.width || h !== img.height)
+		throw new Error(
+			`${img.path} is ${w}x${h}, settings say ${img.width}x${img.height}`,
+		);
+}
+
 /** The public address of an output page; index.html is the bare origin. */
 export function pageUrl(origin: string, out: string): string {
 	if (
@@ -187,6 +226,12 @@ export class Seo {
 			author: this.config.author,
 			siteName,
 			jsonLd,
+			image: this.config.image && {
+				url: `${this.config.url}/${this.config.image.path}`,
+				width: this.config.image.width,
+				height: this.config.image.height,
+				alt: this.config.image.alt,
+			},
 		};
 	}
 
@@ -256,9 +301,21 @@ export function renderSeoHead(h: SeoHead, title: string): string {
 		og("og:description", h.description),
 		og("og:url", h.canonical),
 		og("og:locale", "en_GB"),
-		m("twitter:card", "summary"),
+		...(h.image
+			? [
+					og("og:image", h.image.url),
+					og("og:image:type", "image/png"),
+					og("og:image:width", String(h.image.width)),
+					og("og:image:height", String(h.image.height)),
+					og("og:image:alt", h.image.alt),
+				]
+			: []),
+		m("twitter:card", h.image ? "summary_large_image" : "summary"),
 		m("twitter:title", title),
 		m("twitter:description", h.description),
+		...(h.image
+			? [m("twitter:image", h.image.url), m("twitter:image:alt", h.image.alt)]
+			: []),
 		...(h.jsonLd === ""
 			? []
 			: [`<script type="application/ld+json">${h.jsonLd}</script>`]),

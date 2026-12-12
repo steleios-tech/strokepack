@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	checkDescription,
+	checkImage,
 	checkKeywords,
 	checkOrigin,
 	checkTitle,
@@ -20,6 +21,72 @@ const config = (over: Partial<SeoConfig> = {}): SeoConfig => ({
 	keywords: ["OTA updates"],
 	pages: {},
 	...over,
+});
+
+/** The first 24 bytes of a PNG: signature, then the IHDR chunk's width and height. */
+function pngHeader(width: number, height: number): Uint8Array {
+	const b = new Uint8Array(33);
+	b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	const v = new DataView(b.buffer);
+	v.setUint32(8, 13);
+	b.set([0x49, 0x48, 0x44, 0x52], 12); // "IHDR"
+	v.setUint32(16, width);
+	v.setUint32(20, height);
+	return b;
+}
+
+describe("checkImage", () => {
+	const img = {
+		path: "og-image.png",
+		width: 1200,
+		height: 630,
+		alt: "Preview",
+	};
+
+	test("accepts a PNG of the stated size", () => {
+		expect(() => checkImage(img, pngHeader(1200, 630))).not.toThrow();
+	});
+	test("refuses a PNG of another size", () => {
+		expect(() => checkImage(img, pngHeader(1045, 531))).toThrow(
+			"is 1045x531, settings say 1200x630",
+		);
+	});
+	test.each([
+		new Uint8Array(0),
+		new TextEncoder().encode("<svg></svg> not a png at all"),
+	])("refuses a file that is not a PNG", (bytes) => {
+		expect(() => checkImage(img, bytes)).toThrow("is not a PNG file");
+	});
+	test.each([
+		"../og.png",
+		"og image.png",
+		"og.jpg",
+		"/og.png",
+		"OG.png",
+		".png",
+	])("refuses path %p", (path) => {
+		expect(() => checkImage({ ...img, path }, pngHeader(1200, 630))).toThrow(
+			"plain .png file name",
+		);
+	});
+	test.each([
+		[0, 630],
+		[1200.5, 630],
+		[1200, 199],
+		[5000, 630],
+	])("refuses size %p x %p", (width, height) => {
+		expect(() =>
+			checkImage({ ...img, width, height }, pngHeader(1200, 630)),
+		).toThrow("whole number from 200 to 4096");
+	});
+	test.each(["", "   ", "a".repeat(301), "line\nbreak"])(
+		"refuses alt text %p",
+		(alt) => {
+			expect(() => checkImage({ ...img, alt }, pngHeader(1200, 630))).toThrow(
+				"alt text",
+			);
+		},
+	);
 });
 
 describe("checkOrigin", () => {
@@ -241,6 +308,60 @@ describe("Seo", () => {
 });
 
 describe("renderSeoHead", () => {
+	test("with a picture: og:image tags and a large Twitter card", () => {
+		const html = renderSeoHead(
+			{
+				canonical: "https://e.org/",
+				description: "d",
+				keywords: [],
+				author: "a",
+				siteName: "n",
+				jsonLd: "",
+				image: {
+					url: "https://e.org/og-image.png",
+					width: 1200,
+					height: 630,
+					alt: 'A "sphere" <3',
+				},
+			},
+			"T",
+		);
+		expect(html).toContain(
+			'<meta property="og:image" content="https://e.org/og-image.png">',
+		);
+		expect(html).toContain('<meta property="og:image:width" content="1200">');
+		expect(html).toContain('<meta property="og:image:height" content="630">');
+		expect(html).toContain(
+			'<meta property="og:image:type" content="image/png">',
+		);
+		expect(html).toContain(
+			'<meta property="og:image:alt" content="A &quot;sphere&quot; &lt;3">',
+		);
+		expect(html).toContain(
+			'<meta name="twitter:card" content="summary_large_image">',
+		);
+		expect(html).toContain(
+			'<meta name="twitter:image" content="https://e.org/og-image.png">',
+		);
+	});
+
+	test("without a picture: a small Twitter card and no image tags", () => {
+		const html = renderSeoHead(
+			{
+				canonical: "https://e.org/",
+				description: "d",
+				keywords: [],
+				author: "a",
+				siteName: "n",
+				jsonLd: "",
+			},
+			"T",
+		);
+		expect(html).toContain('<meta name="twitter:card" content="summary">');
+		expect(html).not.toContain("og:image");
+		expect(html).not.toContain("twitter:image");
+	});
+
 	test("escapes every value and omits JSON-LD when there is none", () => {
 		const html = renderSeoHead(
 			{

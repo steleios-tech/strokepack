@@ -35,6 +35,7 @@ try {
 		repoRoot,
 		outDir,
 		assetsDir: join(import.meta.dir, "assets"),
+		staticDir: join(import.meta.dir, "static"),
 		site: SITE,
 		docs: DOCS,
 		pages: PAGES,

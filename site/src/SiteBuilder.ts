@@ -24,12 +24,14 @@ import {
 	MarkdownRenderer,
 	type RenderedDoc,
 } from "./Markdown.ts";
-import { Seo, type SeoConfig } from "./Seo.ts";
+import { checkImage, Seo, type SeoConfig } from "./Seo.ts";
 
 export interface SiteInput {
 	repoRoot: string;
 	outDir: string;
 	assetsDir: string;
+	/** Files copied as they are to the site root (the link-preview picture). */
+	staticDir: string;
 	site: {
 		name: string;
 		tagline: string;
@@ -167,6 +169,25 @@ export class SiteBuilder {
 		}
 		const seo = new Seo(input.seo);
 		problems.push(...seo.problems(outs));
+		const staticFiles = existsSync(input.staticDir)
+			? readdirSync(input.staticDir)
+			: [];
+		for (const f of staticFiles) {
+			if (!/^[a-z0-9][a-z0-9-]{0,60}\.(png|txt)$/.test(f))
+				problems.push(`static: ${f}: only plain .png or .txt file names`);
+			else if (outs.has(f) || ["sitemap.xml", "robots.txt"].includes(f))
+				problems.push(`static: ${f}: clashes with a generated file`);
+		}
+		if (input.seo.image) {
+			const img = input.seo.image;
+			try {
+				if (!staticFiles.includes(img.path))
+					throw new Error(`${img.path} is not in the static folder`);
+				checkImage(img, readFileSync(join(input.staticDir, img.path)));
+			} catch (e) {
+				problems.push(`seo: ${e instanceof Error ? e.message : String(e)}`);
+			}
+		}
 		let homeJsonLd = "";
 		try {
 			homeJsonLd = seo.softwareJsonLd({
@@ -265,6 +286,8 @@ export class SiteBuilder {
 		for (const f of readdirSync(input.assetsDir)) {
 			copyFileSync(join(input.assetsDir, f), join(input.outDir, "assets", f));
 		}
+		for (const f of staticFiles)
+			copyFileSync(join(input.staticDir, f), join(input.outDir, f));
 		// For search engines: every page, and where to find the list.
 		const pageOuts = ["index.html", ...rendered.map((r) => r.page.out)];
 		writeFileSync(join(input.outDir, "sitemap.xml"), seo.sitemap(pageOuts));

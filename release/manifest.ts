@@ -80,6 +80,9 @@ export const RELEASE: ReleaseManifest = {
 		".idea",
 		".vscode",
 	],
-	binaries: ["tools/sfi/java/gradle/wrapper/gradle-wrapper.jar"],
+	binaries: [
+		"tools/sfi/java/gradle/wrapper/gradle-wrapper.jar",
+		"site/static/og-image.png",
+	],
 	maxFileBytes: 4 * 1024 * 1024,
 };

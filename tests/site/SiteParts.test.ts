@@ -25,6 +25,18 @@ import {
 	StaticServer,
 } from "../../site/src/StaticServer.ts";
 
+/** The first bytes of a PNG: signature, then the IHDR chunk's width and height. */
+function pngHeader(width: number, height: number): Uint8Array {
+	const b = new Uint8Array(33);
+	b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	const v = new DataView(b.buffer);
+	v.setUint32(8, 13);
+	b.set([0x49, 0x48, 0x44, 0x52], 12); // "IHDR"
+	v.setUint32(16, width);
+	v.setUint32(20, height);
+	return b;
+}
+
 describe("code blocks", () => {
 	const r = new PrismCodeRenderer();
 
@@ -172,6 +184,7 @@ describe("site builder", () => {
 			repoRoot: root,
 			outDir: join(root, "dist"),
 			assetsDir: join(root, "assets"),
+			staticDir: join(root, "static"),
 			site: {
 				name: "n",
 				tagline: "t",
@@ -329,6 +342,63 @@ describe("site builder", () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 
+	test("the preview picture is copied to the site root and named on every page", () => {
+		const { root, input } = make();
+		mkdirSync(join(root, "static"));
+		writeFileSync(join(root, "static", "og-image.png"), pngHeader(1200, 630));
+		input.seo.image = {
+			path: "og-image.png",
+			width: 1200,
+			height: 630,
+			alt: "Preview",
+		};
+		builder.build(input);
+		expect(readFileSync(join(root, "dist", "og-image.png")).length).toBe(33);
+		for (const page of ["index.html", "compare.html", join("docs", "a.html")]) {
+			const html = readFileSync(join(root, "dist", page), "utf8");
+			expect(html).toContain(
+				'<meta property="og:image" content="https://example.org/og-image.png">',
+			);
+			expect(html).toContain(
+				'<meta name="twitter:card" content="summary_large_image">',
+			);
+		}
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("a wrong-sized or missing preview picture and odd static files fail the build", () => {
+		const { root, input } = make();
+		mkdirSync(join(root, "static"));
+		writeFileSync(join(root, "static", "og-image.png"), pngHeader(800, 600));
+		writeFileSync(join(root, "static", "run.sh"), "echo");
+		writeFileSync(join(root, "static", "compare.txt"), "x");
+		input.seo.image = {
+			path: "og-image.png",
+			width: 1200,
+			height: 630,
+			alt: "Preview",
+		};
+		const fail = () => {
+			try {
+				builder.build(input);
+				throw new Error("build should have failed");
+			} catch (e) {
+				return (e as BuildError).problems.join(" | ");
+			}
+		};
+		const p = fail();
+		expect(p).toContain("seo: og-image.png is 800x600, settings say 1200x630");
+		expect(p).toContain("static: run.sh: only plain .png or .txt file names");
+		input.seo.image = {
+			path: "other.png",
+			width: 1200,
+			height: 630,
+			alt: "Preview",
+		};
+		expect(fail()).toContain("seo: other.png is not in the static folder");
+		rmSync(root, { recursive: true, force: true });
+	});
+
 	test("SEO settings for unknown pages or with bad values fail the build", () => {
 		const { root, input } = make();
 		input.seo = {
@@ -427,6 +497,8 @@ describe("preview server", () => {
 	writeFileSync(join(root, "index.html"), "<p>home</p>");
 	writeFileSync(join(root, "docs", "a.html"), "<p>a</p>");
 	writeFileSync(join(root, "secret.key"), "k");
+	writeFileSync(join(root, "og-image.png"), pngHeader(1200, 630));
+	writeFileSync(join(root, "sitemap.xml"), "<urlset/>");
 	const server = new StaticServer(root);
 	const get = (path: string, method = "GET") =>
 		server.handle(new Request(`http://127.0.0.1${path}`, { method }));
@@ -465,6 +537,16 @@ describe("preview server", () => {
 		);
 		expect(get("/", "POST").status).toBe(405);
 		expect(get("/secret.key").status).toBe(404);
+	});
+
+	test("serves the preview picture and the sitemap with their types", () => {
+		const png = get("/og-image.png");
+		expect(png.status).toBe(200);
+		expect(png.headers.get("Content-Type")).toBe("image/png");
+		expect(png.headers.get("X-Content-Type-Options")).toBe("nosniff");
+		expect(get("/sitemap.xml").headers.get("Content-Type")).toBe(
+			"application/xml; charset=utf-8",
+		);
 	});
 
 	test("cleanup", () => {
