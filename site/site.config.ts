@@ -101,7 +101,7 @@ export const PAGES: DocPage[] = [
 	{ src: "site/content/privacy.md", out: "privacy.html", label: "Privacy" },
 ];
 
-/** The feedback form (feedback.html) and the pages it links to. */
+/** The feedback page (feedback.html: links to GitHub issue forms) and the pages it links to. */
 export const FEEDBACK = {
 	privacy: "privacy.html",
 	security: "docs/security-policy.html",
@@ -231,13 +231,13 @@ export const SEO: SeoConfig = {
 		"feedback.html": {
 			title: "Send feedback on strokepack",
 			description:
-				"Tell the maintainer of strokepack what works, what is missing and what would stop you using it for OTA updates.",
+				"Tell the maintainer of strokepack what works, what is missing and what would stop you using it for OTA updates, as a GitHub issue.",
 			keywords: ["strokepack feedback", "early users"],
 		},
 		"privacy.html": {
 			title: "Privacy at strokepack.io",
 			description:
-				"No cookies and no third-party requests. What strokepack.io stores: anonymous daily counts, countries, and the feedback you send.",
+				"strokepack.io uses no cookies, no tracking and no third-party requests, and stores nothing about its visitors.",
 		},
 		"use-cases.html": {
 			title: "strokepack use cases: firmware, automotive, medical, offline",

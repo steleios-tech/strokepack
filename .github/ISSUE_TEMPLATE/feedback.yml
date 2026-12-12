@@ -1,0 +1,28 @@
+name: Early feedback
+description: First impressions, what you would use strokepack for, and what would stop you.
+labels: ["feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: "Thank you for trying strokepack. Issues are public: leave out keys, passphrases and anything confidential. Security problems go to a private advisory (see SECURITY.md), not here."
+  - type: input
+    id: use
+    attributes:
+      label: What would you use strokepack for?
+      description: For example firmware for a drone fleet, car ECUs, or ML model updates.
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Your feedback
+      description: What worked, what was confusing, what is missing, and what would stop you from using it.
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where are you with strokepack?
+      options:
+        - Just reading about it
+        - Tried the getting-started guide
+        - Evaluating it for a project
+        - Using it

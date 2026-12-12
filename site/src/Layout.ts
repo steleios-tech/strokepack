@@ -7,13 +7,13 @@ import { renderSeoHead, type SeoHead } from "./Seo.ts";
 
 /**
  * The page shell. Pages are static: one stylesheet and one small
- * progressive-enhancement script, both same-origin. The script may only talk
- * to this same origin (connect-src 'self': the feedback form and anonymous
- * counts), so the Content-Security-Policy can forbid everything else.
+ * progressive-enhancement script, both same-origin. The script makes no
+ * network requests at all, so the Content-Security-Policy forbids everything
+ * else, connections included (default-src 'none').
  */
 export const CSP =
 	"default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; " +
-	"font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
+	"font-src 'self'; base-uri 'none'; form-action 'none'";
 
 export interface NavLink {
 	label: string;
@@ -135,7 +135,7 @@ ${p.footer.map((col) => this.footerColumn(p, col)).join("\n")}
 <div class="foot-bottom">
 <div class="foot-bottom-inner">
 <p>${escapeHtml(p.copyright)} Licensed under <a href="${escapeHtml(repoLink(p.repo, "/blob/main/LICENSE"))}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.license)}</a>.</p>
-<p>No cookies, no third-party requests. <a href="${escapeHtml(rel(p.out, "privacy.html"))}">Anonymous visit counts</a>.</p>
+<p>No cookies, no tracking, no third-party requests. <a href="${escapeHtml(rel(p.out, "privacy.html"))}">Privacy</a>.</p>
 <p class="foot-version">v${escapeHtml(p.version)}</p>
 </div>
 </div>

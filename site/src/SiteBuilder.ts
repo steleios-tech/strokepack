@@ -47,7 +47,7 @@ export interface SiteInput {
 	footer: FooterColumn[];
 	seo: SeoConfig;
 	home: HomeContent;
-	/** The feedback form page (feedback.html), linking to these pages. Omit for no form. */
+	/** The feedback page (feedback.html: links to GitHub issue forms), linking to these pages. Omit for none. */
 	feedback?: { privacy: string; security: string };
 }
 
@@ -188,7 +188,7 @@ export class SiteBuilder {
 				feedbackHtml = new FeedbackPage().render({
 					privacy: rel(FEEDBACK_OUT, f.privacy),
 					security: rel(FEEDBACK_OUT, f.security),
-					issues: repoLink(checkRepoUrl(input.site.repo), "/issues/new/choose"),
+					repo: checkRepoUrl(input.site.repo),
 				});
 			} catch (e) {
 				problems.push(

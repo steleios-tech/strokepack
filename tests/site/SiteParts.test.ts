@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -13,6 +14,7 @@ import {
 	splitLines,
 	UnknownLanguageError,
 } from "../../site/src/CodeBlock.ts";
+import { ISSUE_FORMS, issueFormLink } from "../../site/src/FeedbackPage.ts";
 import { CSP, Layout, rel } from "../../site/src/Layout.ts";
 import {
 	BuildError,
@@ -159,8 +161,8 @@ describe("layout", () => {
 		expect(html).toContain('href="../assets/style.css"');
 		expect(CSP).toContain("default-src 'none'");
 		expect(CSP).not.toContain("unsafe-inline");
-		// Scripts may talk to this site only (feedback and counts); forms never post anywhere.
-		expect(CSP).toContain("connect-src 'self'");
+		// The script makes no requests at all, and forms never post anywhere.
+		expect(CSP).not.toContain("connect-src");
 		expect(CSP).toContain("form-action 'none'");
 	});
 });
@@ -402,7 +404,7 @@ describe("site builder", () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 
-	test("the feedback page is built with its form, linked pages and sitemap entry", () => {
+	test("the feedback page is built with its GitHub issue links, linked pages and sitemap entry", () => {
 		const { root, input } = make();
 		input.feedback = {
 			privacy: "use-cases.html",
@@ -411,23 +413,16 @@ describe("site builder", () => {
 		const report = builder.build(input);
 		expect(report.pages).toBe(9);
 		const html = readFileSync(join(root, "dist", "feedback.html"), "utf8");
-		expect(html).toContain(
-			'<form id="feedback-form" class="fb-form" novalidate>',
-		);
-		expect(html).toContain('<option value="evaluating">');
-		expect(html).toContain('maxlength="5000"');
+		// No form and nothing posted: every way to send feedback is a GitHub issue form.
+		expect(html).not.toContain("<form");
+		for (const t of ["feedback.yml", "finding.yml", "idea.yml"])
+			expect(html).toContain(
+				`href="https://github.com/steleios-tech/strokepack/issues/new?template=${t}" target="_blank" rel="noopener noreferrer"`,
+			);
 		expect(html).toContain('<a href="use-cases.html">privacy notice</a>');
 		expect(html).toContain(
 			'<a href="docs/security.html">vulnerability policy</a>',
 		);
-		expect(html).toContain(
-			'href="https://github.com/steleios-tech/strokepack/issues/new/choose"',
-		);
-		// The honeypot is hidden from people and skipped by the keyboard.
-		expect(html).toContain('<div class="hp" aria-hidden="true">');
-		expect(html).toContain('tabindex="-1"');
-		// If sending fails, a hidden note offers GitHub issues instead.
-		expect(html).toContain('<p id="fb-fallback" class="note" hidden>');
 		expect(readFileSync(join(root, "dist", "sitemap.xml"), "utf8")).toContain(
 			"<loc>https://example.org/feedback.html</loc>",
 		);
@@ -604,5 +599,41 @@ describe("preview server", () => {
 
 	test("cleanup", () => {
 		rmSync(root, { recursive: true, force: true });
+	});
+});
+
+describe("issue form links", () => {
+	const repo = "https://github.com/steleios-tech/strokepack";
+
+	test("a plain .yml name makes a new-issue link with that form", () => {
+		expect(issueFormLink(repo, "feedback.yml")).toBe(
+			"https://github.com/steleios-tech/strokepack/issues/new?template=feedback.yml",
+		);
+	});
+
+	test.each([
+		"",
+		"feedback",
+		"feedback.yaml",
+		"Feedback.yml",
+		"../feedback.yml",
+		"a/b.yml",
+		"feedback.yml&title=x",
+		'x".yml',
+		"-x.yml",
+		`${"a".repeat(42)}.yml`,
+	])("the form name %p is refused", (name) => {
+		expect(() => issueFormLink(repo, name)).toThrow("invalid issue form name");
+	});
+
+	test("a repository that is not a GitHub URL is refused", () => {
+		expect(() =>
+			issueFormLink("https://evil.example/o/r", "feedback.yml"),
+		).toThrow();
+	});
+
+	test("the issue forms the page links to all exist in the repository", () => {
+		for (const t of Object.values(ISSUE_FORMS))
+			expect(existsSync(join(".github", "ISSUE_TEMPLATE", t))).toBe(true);
 	});
 });

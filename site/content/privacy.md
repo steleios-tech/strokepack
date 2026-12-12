@@ -1,35 +1,20 @@
 # Privacy
 
-strokepack.io is run by Stephen Williams, the creator and maintainer of strokepack. This page says what the site stores, why, and for how long. The site uses **no cookies**, no advertising and no third-party services: every request goes to strokepack.io only.
+strokepack.io is run by Stephen Williams, the creator and maintainer of strokepack. The short version: **the site stores nothing about you.**
 
-## Visit counts
+## What the site does not do
 
-To see whether the project is reaching people, the site counts visits anonymously:
+- **No cookies** and no local storage.
+- **No analytics, no tracking and no visit counting.** The page script makes no network requests; the site's Content-Security-Policy forbids them.
+- **No third-party requests.** Every file, including fonts and scripts, comes from strokepack.io itself. There are no adverts, embeds or social-media widgets.
+- **No access log.** The web server is set up not to keep a log of visits.
 
-- **Page views**, per day and page.
-- **The country** a visit comes from. The country is looked up from your IP address on our own server, using an offline database. **Your IP address is not stored**: only the two-letter country code is kept.
-- **The website that sent you**, such as linkedin.com, as a site name only, never the full address of the page you came from. Addresses given as bare IP numbers are dropped.
-- **Unique visitors per day.** To count a visitor once a day without cookies, the server computes a one-way code from your IP address and browser name, mixed with a secret that changes every day. These codes cannot be turned back into an address and cannot be linked from one day to the next. After two days they are deleted and only the daily total is kept.
-- **Clicks** on links to GitHub, the documentation and this feedback page, and **downloads** of files from the site, counted per day and country.
-
-If your browser sends the **Global Privacy Control** or **Do Not Track** signal, the site does not count your visit at all.
+Your browser still sends your IP address to the server to receive the pages, as for any website, but the site does not record it.
 
 ## Feedback
 
-When you send feedback, the site stores what you wrote, the topic, the time, and the country your message came from. Your name and email address are stored only if you give them, and are used only to reply to you if you ask for that. Feedback is never published, sold or shared.
+Feedback goes through [GitHub issues](https://github.com/steleios-tech/strokepack/issues), not through this site. Issues are public and need a GitHub account, and GitHub's own privacy statement applies to them. Please leave out keys, passphrases and anything confidential. Security problems are reported privately, as the [vulnerability policy](../../SECURITY.md) explains.
 
-Each message gets a reference such as `FB-K3D9QX2M`, shown when you send it. To have your feedback deleted, send a new message that quotes the reference and asks for deletion. Changes to stored feedback are recorded in an append-only audit log, which keeps the reference and the time but not your message.
+## Links to other sites
 
-## How long data is kept
-
-- Unique-visitor codes: two days.
-- Daily counts of views, countries, referring sites, clicks and downloads: kept, as they contain no personal data.
-- Feedback: until it has been dealt with, and at most two years, unless you ask for it to be deleted sooner.
-
-## Legal basis
-
-Anonymous counting serves the legitimate interest of running and improving an open-source project. Feedback is stored because you chose to send it.
-
-## Credits
-
-IP to country data by [DB-IP](https://db-ip.com), licensed under [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/).
+Links to GitHub and other sites open those sites, which have their own privacy policies.
