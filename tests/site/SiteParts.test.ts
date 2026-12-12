@@ -219,6 +219,7 @@ describe("site builder", () => {
 			'href="https://github.com/steleios-tech/strokepack" rel="noopener noreferrer"',
 		);
 		expect(home).toContain("View on GitHub");
+		expect(home.match(/class="btn btn-gh"/g)?.length).toBe(2);
 		expect(home).toContain("Offline");
 		expect(home).toContain("&lt;b&gt;");
 		expect(home).not.toContain("<b>");

@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	HERO,
@@ -12,6 +13,7 @@ import {
 import { DOCS, NAV, PAGES, SITE } from "./site.config.ts";
 import { ClientBundler, packageVersion } from "./src/ClientBundler.ts";
 import { PrismCodeRenderer } from "./src/CodeBlock.ts";
+import { HOSTED_HEADERS, renderHeadersFile } from "./src/HostHeaders.ts";
 import { BuildError, SiteBuilder } from "./src/SiteBuilder.ts";
 
 /** Builds the static site into site/dist. Usage: bun run site/build.ts */
@@ -62,6 +64,8 @@ try {
 		],
 		maxBytes: 600 * 1024,
 	});
+	// Security headers for hosts that read a _headers file (Cloudflare Pages).
+	writeFileSync(join(outDir, "_headers"), renderHeadersFile(HOSTED_HEADERS));
 	log("info", "site built", {
 		pages: report.pages,
 		unlinked: report.unlinked.length,

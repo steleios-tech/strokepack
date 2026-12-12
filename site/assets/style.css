@@ -176,7 +176,7 @@ pre:focus-visible {
 	background: var(--bg-alt);
 }
 
-.btn-gh {
+.btn.btn-gh {
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;

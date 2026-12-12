@@ -51,7 +51,8 @@ export class HomePage {
 <h1>${e(c.hero.title)}</h1>
 <p class="lead">${withLeanMark(c.hero.lead)}</p>
 <p class="cta"><a class="btn btn-primary" href="${link(c.hero.primary.out)}">${e(c.hero.primary.label)}</a>
-<a class="btn" href="${link(c.hero.secondary.out)}">${e(c.hero.secondary.label)}</a></p>
+<a class="btn" href="${link(c.hero.secondary.out)}">${e(c.hero.secondary.label)}</a>
+<a class="btn btn-gh" href="${repo}" rel="noopener noreferrer">${GITHUB_MARK}GitHub</a></p>
 </div>
 <figure class="hero-visual">
 <div class="sphere-stage" aria-hidden="true"><canvas id="sphere"></canvas></div>
