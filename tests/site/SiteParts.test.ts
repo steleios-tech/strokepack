@@ -122,7 +122,7 @@ describe("layout", () => {
 		expect(html).toContain("<title>&lt;x&gt; &quot;y&quot; · s</title>");
 		expect(html).toContain("<p>© 2026 &lt;A&amp;B&gt;</p>");
 		expect(html).toContain(
-			'<a class="gh-link" href="https://github.com/o/r" rel="noopener noreferrer">',
+			'<a class="gh-link" href="https://github.com/o/r" target="_blank" rel="noopener noreferrer">',
 		);
 		expect(html).toContain('href="../assets/style.css"');
 		expect(CSP).toContain("default-src 'none'");
@@ -216,10 +216,14 @@ describe("site builder", () => {
 		expect(home).toContain('class="rust-icon"');
 		expect(home).toContain("CC-BY 4.0");
 		expect(home).toContain(
-			'href="https://github.com/steleios-tech/strokepack" rel="noopener noreferrer"',
+			'href="https://github.com/steleios-tech/strokepack" target="_blank" rel="noopener noreferrer"',
 		);
 		expect(home).toContain("View on GitHub");
 		expect(home.match(/class="btn btn-gh"/g)?.length).toBe(2);
+		// Every link that opens a new tab must also cut the opener and referrer.
+		for (const tag of home.match(/<a [^>]*target="_blank"[^>]*>/g) ?? [])
+			expect(tag).toContain('rel="noopener noreferrer"');
+		expect(home.match(/target="_blank"/g)?.length).toBe(4);
 		expect(home).toContain("Offline");
 		expect(home).toContain("&lt;b&gt;");
 		expect(home).not.toContain("<b>");

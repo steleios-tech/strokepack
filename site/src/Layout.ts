@@ -89,7 +89,7 @@ ${(p.modules ?? []).map((m) => `<script type="module" src="${asset(m)}"></script
 <div class="top-inner">
 <a class="brand" href="${escapeHtml(rel(p.out, "index.html"))}"><span class="brand-mark" aria-hidden="true">\\|/</span> ${escapeHtml(p.siteName)}</a>
 <nav class="top-nav" aria-label="Main">${nav}</nav>
-<a class="gh-link" href="${repo}" rel="noopener noreferrer">${GITHUB_MARK}<span>GitHub</span></a>
+<a class="gh-link" href="${repo}" target="_blank" rel="noopener noreferrer">${GITHUB_MARK}<span>GitHub</span></a>
 <span class="version">v${escapeHtml(p.version)}</span>
 </div>
 </header>
@@ -98,7 +98,7 @@ ${p.kind === "doc" ? this.docBody(p) : `<main id="main" class="${p.kind}">${p.bo
 <div class="foot-inner">
 <p><strong>${escapeHtml(p.siteName)}</strong> is open source under the ${escapeHtml(p.license)} license.</p>
 <p>${escapeHtml(p.copyright)}</p>
-<p>Source code and issues: <a href="${repo}" rel="noopener noreferrer">${repo.replace("https://", "")}</a></p>
+<p>Source code and issues: <a href="${repo}" target="_blank" rel="noopener noreferrer">${repo.replace("https://", "")}</a></p>
 <p>Static site, no tracking, no cookies, no third-party requests.</p>
 </div>
 </footer>

@@ -52,7 +52,7 @@ export class HomePage {
 <p class="lead">${withLeanMark(c.hero.lead)}</p>
 <p class="cta"><a class="btn btn-primary" href="${link(c.hero.primary.out)}">${e(c.hero.primary.label)}</a>
 <a class="btn" href="${link(c.hero.secondary.out)}">${e(c.hero.secondary.label)}</a>
-<a class="btn btn-gh" href="${repo}" rel="noopener noreferrer">${GITHUB_MARK}GitHub</a></p>
+<a class="btn btn-gh" href="${repo}" target="_blank" rel="noopener noreferrer">${GITHUB_MARK}GitHub</a></p>
 </div>
 <figure class="hero-visual">
 <div class="sphere-stage" aria-hidden="true"><canvas id="sphere"></canvas></div>
@@ -111,7 +111,7 @@ ${this.code.render(c.quickstart.code, c.quickstart.lang)}
 <h2>Read the proofs. Run the tests. Then trust it.</h2>
 <p class="cta"><a class="btn btn-primary" href="${link("docs/getting-started.html")}">Get started</a>
 <a class="btn" href="${link("docs/security.html")}">Security model</a>
-<a class="btn btn-gh" href="${repo}" rel="noopener noreferrer">${GITHUB_MARK}View on GitHub</a></p>
+<a class="btn btn-gh" href="${repo}" target="_blank" rel="noopener noreferrer">${GITHUB_MARK}View on GitHub</a></p>
 <p class="credits">${e(RUST_LOGO_CREDIT)} ${e(LEAN_CREDIT)}</p>
 </section>`;
 	}
