@@ -194,6 +194,18 @@ describe("site builder", () => {
 				{ src: "docs/compare.md", out: "compare.html", label: "C" },
 			],
 			nav: [{ label: "Docs", out: "docs/a.html" }],
+			seo: {
+				url: "https://example.org",
+				author: "Owner",
+				keywords: ["OTA updates", "IoT"],
+				pages: {
+					"compare.html": {
+						title: "n vs Mender & <RAUC>",
+						description: "Compared with Mender and RAUC.",
+						keywords: ["Mender"],
+					},
+				},
+			},
 			footer: [
 				{
 					title: "F",
@@ -258,6 +270,73 @@ describe("site builder", () => {
 		expect(home).toContain("&lt;b&gt;");
 		expect(home).not.toContain("<b>");
 		expect(home).toContain('<script type="module" src="assets/sphere.js">');
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("every page gets canonical, Open Graph and keyword tags; sitemap and robots are written", () => {
+		const { root, input } = make();
+		builder.build(input);
+		const home = readFileSync(join(root, "dist", "index.html"), "utf8");
+		expect(home).toContain(
+			'<link rel="canonical" href="https://example.org/">',
+		);
+		expect(home).toContain(
+			'<meta property="og:url" content="https://example.org/">',
+		);
+		expect(home).toContain('<meta name="keywords" content="OTA updates, IoT">');
+		expect(home).toContain(
+			'<script type="application/ld+json">{"@context":"https://schema.org"',
+		);
+		expect(home).toContain(
+			'"codeRepository":"https://github.com/steleios-tech/strokepack"',
+		);
+		const cmp = readFileSync(join(root, "dist", "compare.html"), "utf8");
+		// The override replaces the title and description, escaped.
+		expect(cmp).toContain("<title>n vs Mender &amp; &lt;RAUC&gt;</title>");
+		expect(cmp).toContain(
+			'<meta property="og:title" content="n vs Mender &amp; &lt;RAUC&gt;">',
+		);
+		expect(cmp).toContain(
+			'<meta name="description" content="Compared with Mender and RAUC.">',
+		);
+		expect(cmp).toContain(
+			'<meta name="keywords" content="OTA updates, IoT, Mender">',
+		);
+		expect(cmp).toContain(
+			'<link rel="canonical" href="https://example.org/compare.html">',
+		);
+		expect(cmp).not.toContain("application/ld+json");
+		const doc = readFileSync(join(root, "dist", "docs", "a.html"), "utf8");
+		expect(doc).toContain("<title>A · n</title>");
+		expect(doc).toContain('<meta name="keywords" content="OTA updates, IoT">');
+		const map = readFileSync(join(root, "dist", "sitemap.xml"), "utf8");
+		expect(map).toContain("<loc>https://example.org/</loc>");
+		expect(map).toContain("<loc>https://example.org/docs/b.html</loc>");
+		expect(map.match(/<loc>/g)?.length).toBe(7);
+		expect(readFileSync(join(root, "dist", "robots.txt"), "utf8")).toBe(
+			"User-agent: *\nAllow: /\n\nSitemap: https://example.org/sitemap.xml\n",
+		);
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("SEO settings for unknown pages or with bad values fail the build", () => {
+		const { root, input } = make();
+		input.seo = {
+			url: "http://example.org/",
+			author: "Owner",
+			keywords: ["a,b"],
+			pages: { "nope.html": { title: "" } },
+		};
+		try {
+			builder.build(input);
+			throw new Error("build should have failed");
+		} catch (e) {
+			const p = (e as BuildError).problems.join("\n");
+			expect(p).toContain("seo: site url must be https://host");
+			expect(p).toContain('seo: site: keyword "a,b" has a comma');
+			expect(p).toContain("seo: settings for unknown page nope.html");
+			expect(p).toContain("seo: nope.html: title is empty");
+		}
 		rmSync(root, { recursive: true, force: true });
 	});
 

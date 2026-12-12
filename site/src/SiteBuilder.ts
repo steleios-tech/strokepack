@@ -24,6 +24,7 @@ import {
 	MarkdownRenderer,
 	type RenderedDoc,
 } from "./Markdown.ts";
+import { Seo, type SeoConfig } from "./Seo.ts";
 
 export interface SiteInput {
 	repoRoot: string;
@@ -41,6 +42,7 @@ export interface SiteInput {
 	pages: DocPage[];
 	nav: NavLink[];
 	footer: FooterColumn[];
+	seo: SeoConfig;
 	home: HomeContent;
 }
 
@@ -163,6 +165,20 @@ export class SiteBuilder {
 		} catch (e) {
 			problems.push(`home: ${e instanceof Error ? e.message : String(e)}`);
 		}
+		const seo = new Seo(input.seo);
+		problems.push(...seo.problems(outs));
+		let homeJsonLd = "";
+		try {
+			homeJsonLd = seo.softwareJsonLd({
+				name: input.site.name,
+				description: input.site.tagline,
+				version: input.site.version,
+				repo: checkRepoUrl(input.site.repo),
+				license: input.site.license,
+			});
+		} catch (e) {
+			problems.push(`seo: ${e instanceof Error ? e.message : String(e)}`);
+		}
 		for (const col of input.footer) {
 			if (col.links.length === 0)
 				problems.push(`footer: column "${col.title}" has no links`);
@@ -210,6 +226,12 @@ export class SiteBuilder {
 				out: "index.html",
 				title: input.site.name,
 				description: input.site.tagline,
+				seo: seo.head(
+					"index.html",
+					input.site.tagline,
+					input.site.name,
+					homeJsonLd,
+				),
 				bodyHtml: homeHtml,
 				kind: "home",
 				modules: ["sphere.js"],
@@ -225,6 +247,11 @@ export class SiteBuilder {
 					out: page.out,
 					title: doc.title,
 					description: doc.summary || input.site.tagline,
+					seo: seo.head(
+						page.out,
+						doc.summary || input.site.tagline,
+						input.site.name,
+					),
 					bodyHtml: isDoc
 						? doc.html
 						: `<article class="prose prose-page">${doc.html}</article>`,
@@ -238,6 +265,10 @@ export class SiteBuilder {
 		for (const f of readdirSync(input.assetsDir)) {
 			copyFileSync(join(input.assetsDir, f), join(input.outDir, "assets", f));
 		}
+		// For search engines: every page, and where to find the list.
+		const pageOuts = ["index.html", ...rendered.map((r) => r.page.out)];
+		writeFileSync(join(input.outDir, "sitemap.xml"), seo.sitemap(pageOuts));
+		writeFileSync(join(input.outDir, "robots.txt"), seo.robots());
 		return { pages: rendered.length + 1, unlinked };
 	}
 

@@ -3,6 +3,7 @@ import { checkRepoUrl, GITHUB_MARK } from "./GithubLink";
 import { escapeHtml } from "./Html.ts";
 import type { Heading } from "./Markdown.ts";
 import { RUST_LOGO } from "./RustLogo";
+import { renderSeoHead, type SeoHead } from "./Seo.ts";
 
 /**
  * The page shell. Pages are fully static: one stylesheet and one small
@@ -59,6 +60,8 @@ export interface PageModel {
 	headings?: Heading[];
 	/** "home" pages get the wide layout without sidebars. */
 	kind: "home" | "doc" | "page";
+	/** Search and link-preview tags; the site build always sets them. */
+	seo?: SeoHead;
 	/** Extra same-origin ES modules for this page, under assets/. */
 	modules?: string[];
 }
@@ -84,9 +87,11 @@ export class Layout {
 			})
 			.join("");
 		const title =
-			p.kind === "home"
+			p.seo?.title ??
+			(p.kind === "home"
 				? `${p.siteName} — ${p.tagline}`
-				: `${p.title} · ${p.siteName}`;
+				: `${p.title} · ${p.siteName}`);
+		const description = p.seo?.description ?? p.description;
 		return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -96,7 +101,8 @@ export class Layout {
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <title>${escapeHtml(title)}</title>
-<meta name="description" content="${escapeHtml(p.description)}">
+<meta name="description" content="${escapeHtml(description)}">
+${p.seo ? renderSeoHead(p.seo, title) : ""}
 <link rel="icon" href="${asset("favicon.svg")}" type="image/svg+xml">
 <link rel="stylesheet" href="${asset("style.css")}">
 <script src="${asset("site.js")}" defer></script>

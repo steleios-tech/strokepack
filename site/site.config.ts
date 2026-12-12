@@ -1,4 +1,5 @@
 import type { FooterColumn } from "./src/Layout.ts";
+import type { SeoConfig } from "./src/Seo.ts";
 /**
  * The site map. Every page is listed here; the build fails if a listed source
  * is missing, and links between Markdown files resolve only to listed pages.
@@ -142,3 +143,82 @@ export const NAV: { label: string; out: string }[] = [
 	{ label: "Security", out: "docs/security.html" },
 	{ label: "Proofs", out: "docs/proofs.html" },
 ];
+
+/**
+ * Search and link-preview metadata. Competitor names appear only on the
+ * Compare page, which compares against them in the open; the names are
+ * their owners' trademarks and are used to identify them.
+ */
+export const SEO: SeoConfig = {
+	url: "https://strokepack.io",
+	author: "Stephen Williams",
+	keywords: [
+		"OTA updates",
+		"over-the-air updates",
+		"firmware updates",
+		"secure software updates",
+		"IoT security",
+		"embedded devices",
+		"signed updates",
+		"encrypted updates",
+		"post-quantum signatures",
+		"ML-DSA-65",
+		"Ed25519",
+		"AES-256-GCM",
+		"rollback protection",
+		"Merkle proofs",
+		"formal verification",
+		"Lean 4",
+		"Rust",
+		"open source",
+		"software supply chain security",
+	],
+	pages: {
+		"index.html": {
+			title: "strokepack: secure, post-quantum OTA updates for IoT devices",
+		},
+		"compare.html": {
+			title: "strokepack vs Mender, RAUC, SWUpdate, TUF and Uptane",
+			description:
+				"strokepack vs Mender, RAUC, SWUpdate, TUF, Uptane, IETF SUIT, AWS IoT and Azure Device Update: signing, encryption, post-quantum and offline updates.",
+			keywords: [
+				"Mender",
+				"Mender alternative",
+				"RAUC",
+				"RAUC alternative",
+				"SWUpdate",
+				"SWUpdate alternative",
+				"Eclipse hawkBit",
+				"TUF",
+				"The Update Framework",
+				"Uptane",
+				"IETF SUIT",
+				"AWS IoT",
+				"Azure Device Update",
+				"Sigstore",
+				"Certificate Transparency",
+				"OTA update comparison",
+			],
+		},
+		"use-cases.html": {
+			title: "strokepack use cases: firmware, automotive, medical, offline",
+			description:
+				"Where strokepack fits: firmware OTA, automotive ECUs, medical devices, EU Cyber Resilience Act products, air-gapped sites, satellites and ML models.",
+			keywords: [
+				"firmware OTA",
+				"automotive ECU updates",
+				"medical device updates",
+				"EU Cyber Resilience Act",
+				"air-gapped updates",
+				"offline updates",
+				"satellite software updates",
+				"ML model signing",
+				"plugin signing",
+				"game DLC distribution",
+				"industrial configuration",
+				"research data archives",
+				"release signing",
+			],
+		},
+	},
+};
