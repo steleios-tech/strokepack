@@ -1,0 +1,58 @@
+# dependencies (bun install)
+node_modules
+
+# output
+out
+dist
+*.tgz
+
+# code coverage
+coverage
+*.lcov
+
+# logs
+logs
+_.log
+report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
+
+# dotenv environment variable files
+.env
+.env.development.local
+.env.test.local
+.env.production.local
+.env.local
+
+# caches
+.eslintcache
+.cache
+*.tsbuildinfo
+
+# IntelliJ based IDEs
+.idea
+
+# Finder (MacOS) folder config
+.DS_Store
+
+# downloaded word lists (pinned by sha256 in config/wordlist.json)
+data/*.txt
+web/dist
+site/dist
+release/deny.local.txt
+
+# build output of the Rust, Lean, Python, PHP and Java parts
+target/
+.lake/
+__pycache__/
+*.pyc
+.venv/
+tools/sfi/php/vendor/
+tools/sfi/php/.phpunit.cache/
+tools/sfi/php/composer.phar
+tools/sfi/java/build/
+tools/sfi/java/.gradle/
+
+# secrets and device state must never be committed
+*.key
+*.pem
+*.sign
+*.state

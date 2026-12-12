@@ -1,0 +1,4 @@
+[test]
+# Only lang's own tests: survey_go_test/out holds an unpacked program
+# with its own (vitest) test files, run by survey_go_test/verify.ts.
+root = "tests"

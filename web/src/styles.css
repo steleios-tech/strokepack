@@ -1,0 +1,86 @@
+@import "tailwindcss";
+@source "../index.html";
+@source "./";
+
+@theme {
+	--font-sans: "Archivo", ui-sans-serif, system-ui, sans-serif;
+	--font-mono: "JetBrains Mono", ui-monospace, monospace;
+	--color-paper: light-dark(#ffffff, #111110);
+	--color-ink: light-dark(#151515, #f1efe8);
+	--color-mute: light-dark(#6b6b6b, #a19f97);
+	--color-rule: light-dark(#d9d9d6, #34332f);
+	--color-panel: light-dark(#fafaf8, #191917);
+	--color-tape: light-dark(#f7eec8, #2a2615);
+	--color-tapeink: light-dark(#1d1a10, #f3e9c4);
+	--color-pad: light-dark(#c4b98f, #6e6649);
+	--color-signal: light-dark(#e4002b, #ff5a6e);
+	--color-ok: light-dark(#1f7a3a, #6fd08c);
+}
+
+:root {
+	color-scheme: light dark;
+}
+:root[data-theme="light"] {
+	color-scheme: light;
+}
+:root[data-theme="dark"] {
+	color-scheme: dark;
+}
+
+@layer components {
+	.btn {
+		@apply rounded-md border border-rule bg-paper px-3 py-1.5 text-sm font-medium text-ink transition-colors hover:border-ink focus-visible:outline-2 focus-visible:outline-signal;
+	}
+	.btn-primary {
+		@apply border-ink bg-ink text-paper hover:bg-signal hover:border-signal;
+	}
+	.chip {
+		@apply rounded-full border border-rule px-3 py-1 text-xs text-mute hover:border-ink hover:text-ink;
+	}
+	.pane {
+		@apply h-44 w-full resize-y rounded-md border border-rule bg-panel p-3 text-ink focus:border-ink focus:outline-none;
+	}
+	.data th {
+		@apply border-b border-ink px-2 py-1.5 text-left text-xs font-semibold tracking-wide text-mute uppercase;
+	}
+	.data td {
+		@apply border-b border-rule px-2 py-1.5 align-top;
+	}
+	.data .num {
+		@apply text-right font-mono tabular-nums;
+	}
+	.data .mono {
+		@apply font-mono text-xs;
+	}
+	.data .strokes {
+		@apply tracking-widest text-signal;
+	}
+	.data .ok {
+		@apply text-ok;
+	}
+	.data .bad {
+		@apply text-signal;
+	}
+}
+
+#tape svg line {
+	stroke-width: 2.2;
+	stroke-linecap: round;
+}
+#tape svg line.ink {
+	stroke: var(--color-signal);
+}
+#tape svg line.pad {
+	stroke: var(--color-pad);
+}
+#tape svg text {
+	text-anchor: middle;
+	fill: var(--color-tapeink);
+}
+#tape svg text.ch {
+	font: 500 15px var(--font-sans);
+}
+#tape svg text.cp {
+	font: 10px var(--font-mono);
+	opacity: 0.7;
+}

@@ -1,0 +1,10 @@
+# Single source of truth for shared versions. pom.xml repeats junit in
+# <junit.version>; SupportTest.mavenAndGradleAgreeOnTheJunitVersion fails the
+# build (both builds) if the two disagree.
+[versions]
+junit = "5.14.5"
+
+[libraries]
+junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }

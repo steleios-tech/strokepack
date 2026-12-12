@@ -1,0 +1,29 @@
+[package]
+name = "sfi"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+description = "Reader for the Sealed Flat Index (SFI v2) file format"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+aes = "=0.8.4"
+chacha20 = "=0.9.1"
+ctr = "=0.9.2"
+hkdf = "=0.12.4"
+hmac = "=0.12.1"
+sha2 = "=0.10.9"
+unicode-general-category = "=1.1.0"
+
+[dev-dependencies]
+serde_json = "=1.0.157"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "warn"

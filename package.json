@@ -1,0 +1,35 @@
+{
+	"name": "lang",
+	"license": "Apache-2.0",
+	"type": "module",
+	"private": true,
+	"scripts": {
+		"migrate": "bun run src/cli/migrate.ts",
+		"seed": "bun run src/cli/seed.ts",
+		"write": "bun run src/cli/write.ts write",
+		"read": "bun run src/cli/write.ts read",
+		"seed:words": "bun run src/cli/seed-words.ts",
+		"similar": "bun run src/cli/similar.ts",
+		"flat": "bun run src/cli/flat.ts",
+		"detect": "bun run src/cli/detect.ts",
+		"path": "bun run src/cli/path.ts path",
+		"neighbors": "bun run src/cli/path.ts neighbors",
+		"test": "bun test",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check .",
+		"check": "biome check . && tsc --noEmit && bun test",
+		"web:build": "bun run web/build.ts",
+		"web:serve": "bun run web/build.ts && bun run web/serve.ts",
+		"site:build": "bun run site/build.ts",
+		"site:serve": "bun run site/build.ts && bun run site/serve.ts"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.10",
+		"@tailwindcss/cli": "4.3.5",
+		"@types/bun": "1.4.5",
+		"prismjs": "1.30.0",
+		"tailwindcss": "4.3.5",
+		"three": "0.187.0",
+		"typescript": "7.0.2"
+	}
+}

@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stroke script converter</title>
+<meta name="claude:search" content="A converter that writes any Unicode text in a three-stroke script of / \ and | marks and reads it back. Type text or paste strokes and both sides update live, with the strokes drawn on a strip of paper tape. Tables show each word's stroke count and conversion time and each character's code point, base-3 digits and plane. Like a telegraph tape or a cipher encoder.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;800&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="bg-paper font-sans text-ink antialiased">
+<main class="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+	<header class="mb-6">
+		<p class="font-mono text-xs tracking-widest text-signal uppercase">\ = 0 &nbsp; | = 1 &nbsp; / = 2</p>
+		<h1 class="mt-1 text-3xl font-extrabold tracking-tight sm:text-4xl">Stroke script converter</h1>
+		<p class="mt-2 max-w-2xl text-mute">Every Unicode character is its code point written as 13 base-3 digits, drawn as strokes. Type text or paste strokes: the other side updates as you type.</p>
+	</header>
+
+	<fieldset class="mb-4 flex flex-wrap items-center gap-2">
+		<legend class="float-left mr-1 text-xs text-mute">Try</legend>
+		<button type="button" class="chip" data-example="english" data-latin="en">English</button>
+		<button type="button" class="chip" data-example="hindi">हिन्दी</button>
+		<button type="button" class="chip" data-example="mixed">Mixed</button>
+		<button type="button" class="chip" data-example="maths">Maths</button>
+		<button type="button" class="chip" data-example="emoji">Emoji</button>
+		<button type="button" class="chip" data-example="japanese">日本語</button>
+		<button type="button" class="chip" data-example="russian">Русский</button>
+		<button type="button" class="chip" data-example="chinese">中文</button>
+		<button type="button" class="chip" data-example="italian" data-latin="it">Italiano</button>
+		<button type="button" class="chip" data-example="thai">ไทย</button>
+		<button type="button" class="chip" data-example="arabic">العربية</button>
+		<button type="button" class="chip" data-example="urdu">اردو</button>
+		<button type="button" class="chip" data-example="amharic">አማርኛ</button>
+		<button type="button" class="chip" data-example="swahili" data-latin="sw">Kiswahili</button>
+		<label class="ml-auto flex items-center gap-1.5 text-xs text-mute">Latin letters on
+			<select id="latin-language" class="rounded-md border border-rule bg-paper px-2 py-1 text-xs text-ink"></select>
+		</label>
+	</fieldset>
+
+	<section class="-mx-4 mb-2 overflow-x-auto bg-tape px-4 py-2 sm:mx-0 sm:rounded-md" aria-label="Tape">
+		<div id="tape" class="min-h-[76px]"></div>
+	</section>
+	<p id="tape-note" class="mb-4 text-xs text-mute"></p>
+
+	<dl class="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-md border border-rule bg-rule sm:grid-cols-4 lg:grid-cols-[repeat(4,minmax(0,1fr))_minmax(0,2fr)]">
+		<div class="bg-paper p-3"><dt class="text-xs text-mute">Characters</dt><dd id="stat-chars" class="font-mono text-xl">0</dd></div>
+		<div class="bg-paper p-3"><dt class="text-xs text-mute">Strokes</dt><dd id="stat-strokes" class="font-mono text-xl">0</dd></div>
+		<div class="bg-paper p-3"><dt class="text-xs text-mute">Write time</dt><dd id="stat-write" class="font-mono text-xl">–</dd></div>
+		<div class="bg-paper p-3"><dt class="text-xs text-mute">Read time</dt><dd id="stat-read" class="font-mono text-xl">–</dd></div>
+		<div class="col-span-2 bg-paper p-3 sm:col-span-4 lg:col-span-1"><dt class="text-xs text-mute">Planes used</dt><dd><ul id="stat-planes" class="text-sm leading-6 font-semibold">–</ul></dd></div>
+	</dl>
+
+	<p id="error" class="mb-4 rounded-md border border-signal px-3 py-2 text-sm text-signal" role="alert" hidden></p>
+
+	<div class="grid gap-4 md:grid-cols-2">
+		<div>
+			<div class="mb-1.5 flex items-center justify-between gap-2">
+				<label for="text" class="text-sm font-semibold">Text</label>
+				<button type="button" id="copy-text" class="btn">Copy</button>
+			</div>
+			<textarea id="text" class="pane text-lg" spellcheck="false" placeholder="Type in any language"></textarea>
+		</div>
+		<div>
+			<div class="mb-1.5 flex items-center justify-between gap-2">
+				<label for="strokes" class="text-sm font-semibold">Strokes</label>
+				<button type="button" id="copy-strokes" class="btn">Copy</button>
+			</div>
+			<textarea id="strokes" class="pane font-mono text-sm break-all" spellcheck="false" placeholder="Paste strokes: 13 per character, separated by spaces"></textarea>
+		</div>
+	</div>
+
+	<div class="mt-3 flex flex-wrap gap-2">
+		<button type="button" id="to-strokes" class="btn btn-primary">Text → strokes</button>
+		<button type="button" id="to-text" class="btn btn-primary">Strokes → text</button>
+		<button type="button" id="clear" class="btn">Clear</button>
+	</div>
+
+	<section class="mt-10" aria-labelledby="sphere-title">
+		<div class="flex flex-wrap items-end justify-between gap-3">
+			<div>
+				<h2 id="sphere-title" class="text-lg font-bold">The sphere</h2>
+				<p class="mt-1 max-w-2xl text-sm text-mute">Each plane through the centre is one language or symbol set. As the text plays, the plane of each character lights up and each of its 13 strokes blinks where its vector meets the sphere: / at 45°, | at the shared top point, \ at 135°. The dashed line is the character's own vector. Each character is also one labelled point on its plane: longitude is the language, latitude its place in the alphabet. Drag to turn it.</p>
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				<button type="button" id="sphere-play" class="btn btn-primary">Pause</button>
+				<button type="button" id="sphere-replay" class="btn">Replay</button>
+				<label class="flex items-center gap-1.5 text-xs text-mute">Speed
+					<input id="sphere-speed" type="range" min="0.25" max="4" step="0.25" value="1" class="w-24 accent-signal">
+				</label>
+			</div>
+		</div>
+		<div class="relative mt-3 rounded-md border border-rule bg-panel">
+			<canvas id="sphere" class="block h-[360px] w-full cursor-grab touch-none active:cursor-grabbing sm:h-[460px]" role="img" aria-label="3D sphere of language planes with the written strokes lighting up"></canvas>
+			<div id="sphere-tip" class="pointer-events-none absolute max-w-56 rounded-md border border-rule bg-paper px-2 py-1 text-xs text-ink shadow" hidden></div>
+			<div class="pointer-events-none absolute top-3 left-3 flex items-baseline gap-3">
+				<span id="sphere-char" class="text-4xl font-extrabold">–</span>
+				<span id="sphere-plane" class="text-lg font-bold text-signal"></span>
+			</div>
+		</div>
+		<p id="sphere-info" class="mt-2 min-h-5 text-sm text-mute" aria-live="polite"></p>
+		<p id="sphere-strokes" class="mt-1 font-mono text-lg tracking-wide"></p>
+	</section>
+
+	<section class="mt-10 rounded-md border border-rule p-4 sm:p-5" aria-labelledby="cipher-title">
+		<h2 id="cipher-title" class="text-lg font-bold">Encrypt with a passphrase</h2>
+		<p class="mt-1 max-w-2xl text-sm text-mute">AES-256-GCM with a key from your passphrase (PBKDF2, 600,000 rounds), written as strokes: 6 per byte. Plain strokes above are only an encoding; these need the passphrase. Nothing in this box is saved or sent anywhere.</p>
+		<div class="mt-4 grid gap-4 md:grid-cols-2">
+			<div>
+				<label for="secret-text" class="mb-1.5 block text-sm font-semibold">Secret text</label>
+				<textarea id="secret-text" class="pane text-lg" spellcheck="false" autocomplete="off" placeholder="Text to encrypt, or the result of decrypting"></textarea>
+			</div>
+			<div>
+				<div class="mb-1.5 flex items-center justify-between gap-2">
+					<label for="cipher-strokes" class="text-sm font-semibold">Encrypted strokes</label>
+					<button type="button" id="copy-cipher" class="btn">Copy</button>
+				</div>
+				<textarea id="cipher-strokes" class="pane font-mono text-sm break-all" spellcheck="false" autocomplete="off" placeholder="Paste encrypted strokes to decrypt"></textarea>
+			</div>
+		</div>
+		<div class="mt-3 flex flex-wrap items-end gap-3">
+			<div class="min-w-0 flex-1 basis-64">
+				<label for="passphrase" class="mb-1.5 block text-sm font-semibold">Passphrase <span class="font-normal text-mute">(at least 12 characters)</span></label>
+				<input id="passphrase" type="password" class="w-full rounded-md border border-rule bg-panel px-3 py-1.5 text-ink focus:border-ink focus:outline-none" autocomplete="new-password" spellcheck="false">
+			</div>
+			<label class="flex items-center gap-1.5 pb-2 text-sm text-mute"><input id="show-passphrase" type="checkbox"> Show</label>
+		</div>
+		<div class="mt-3 flex flex-wrap gap-2">
+			<button type="button" id="encrypt" class="btn btn-primary disabled:opacity-50">Encrypt</button>
+			<button type="button" id="decrypt" class="btn btn-primary disabled:opacity-50">Decrypt</button>
+			<button type="button" id="forget" class="btn">Clear all</button>
+		</div>
+		<p id="cipher-status" class="mt-2 min-h-5 text-sm text-mute" role="status"></p>
+	</section>
+
+	<section class="mt-10">
+		<h2 class="mb-2 text-lg font-bold">Words</h2>
+		<div class="overflow-x-auto">
+			<table class="data w-full text-sm">
+				<thead><tr><th>Word</th><th class="text-right">Characters</th><th class="text-right">Strokes</th><th class="text-right">Write time</th><th>Planes</th><th>Read back</th></tr></thead>
+				<tbody id="word-rows"></tbody>
+			</table>
+		</div>
+	</section>
+
+	<section class="mt-10">
+		<h2 class="mb-2 text-lg font-bold">Characters</h2>
+		<div class="overflow-x-auto">
+			<table class="data w-full text-sm">
+				<thead><tr><th>Char</th><th>Code</th><th>Base 3</th><th>Strokes</th><th>Plane</th><th>3D cell</th></tr></thead>
+				<tbody id="char-rows"></tbody>
+			</table>
+		</div>
+		<p id="char-note" class="mt-2 text-xs text-mute"></p>
+	</section>
+
+	<footer class="mt-12 border-t border-rule pt-4 text-xs text-mute">
+		3<sup>13</sup> = 1,594,323 &gt; 1,114,112 code points, so 13 strokes cover all of Unicode. Pale strokes are leading zeros. Times are measured in your browser.
+	</footer>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

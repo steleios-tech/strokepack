@@ -1,0 +1,330 @@
+import { describe, expect, test } from "bun:test";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	PrismCodeRenderer,
+	splitLines,
+	UnknownLanguageError,
+} from "../../site/src/CodeBlock.ts";
+import { CSP, Layout, rel } from "../../site/src/Layout.ts";
+import {
+	BuildError,
+	SiteBuilder,
+	type SiteInput,
+} from "../../site/src/SiteBuilder.ts";
+import {
+	resolveRequest,
+	SECURITY_HEADERS,
+	StaticServer,
+} from "../../site/src/StaticServer.ts";
+
+describe("code blocks", () => {
+	const r = new PrismCodeRenderer();
+
+	test("numbers every line and labels the language", () => {
+		const html = r.render("fn main() {}\nlet x = 1;", "rust");
+		expect(html).toContain('data-lang="rust"');
+		expect(html).toContain('<span class="code-lang lang-rust">Rust</span>');
+		expect(html.match(/class="ln"/g)?.length).toBe(2);
+		expect(html).toContain('<span class="ln" aria-hidden="true">2</span>');
+		expect(html).toContain('class="token keyword">fn</span>');
+	});
+
+	test("every supported language highlights, including Lean", () => {
+		const samples: Record<string, string> = {
+			bash: "echo 1",
+			powershell: "$x = 1",
+			ts: "const x = 1;",
+			js: "let x = 1;",
+			json: '{"a": 1}',
+			go: "var x = 1",
+			python: "x = 1",
+			php: "<?php $x = 1;",
+			java: "int x = 1;",
+			toml: "a = 1",
+			yaml: "a: 1",
+			latex: "\\frac{1}{2}",
+			lean: "def x := 1",
+		};
+		for (const [lang, code] of Object.entries(samples)) {
+			expect(r.render(code, lang)).toContain("token");
+		}
+		expect(r.render("theorem t : True := by trivial", "lean")).toContain(
+			'token keyword">theorem',
+		);
+	});
+
+	test("text blocks are escaped, not highlighted", () => {
+		const html = r.render("<script>x</script>", "text");
+		expect(html).toContain("&lt;script&gt;");
+		expect(html).not.toContain("<script>");
+	});
+
+	test("code is escaped inside highlighted blocks too", () => {
+		expect(r.render('let s = "</code><script>";', "rust")).not.toContain(
+			"<script>",
+		);
+	});
+
+	test("an unknown language fails instead of losing highlighting", () => {
+		expect(() => r.render("x", "cobol")).toThrow(UnknownLanguageError);
+	});
+
+	test("lines are not joined by newlines (no blank rows inside <pre>)", () => {
+		expect(r.render("a\nb", "text")).not.toContain("</span>\n<span");
+	});
+
+	test("splitLines reopens spans that cross lines", () => {
+		expect(splitLines('<span class="c">/* a\nb */</span> x')).toEqual([
+			'<span class="c">/* a</span>',
+			'<span class="c">b */</span> x',
+		]);
+		expect(splitLines("")).toEqual([""]);
+	});
+
+	test("splitLines refuses unbalanced or unexpected markup", () => {
+		expect(() => splitLines("</span>")).toThrow("unbalanced");
+		expect(() => splitLines('<span class="a">x')).toThrow("unclosed");
+		expect(() => splitLines("<b>x</b>")).toThrow("unexpected");
+	});
+});
+
+describe("layout", () => {
+	test("relative links work from any depth", () => {
+		expect(rel("index.html", "docs/cli.html")).toBe("docs/cli.html");
+		expect(rel("docs/cli.html", "index.html")).toBe("../index.html");
+		expect(rel("docs/cli.html", "docs/cli.html")).toBe("cli.html");
+	});
+
+	test("pages carry the CSP and escape their title", () => {
+		const html = new Layout().render({
+			out: "docs/x.html",
+			title: '<x> "y"',
+			description: "d",
+			bodyHtml: "<p>b</p>",
+			siteName: "s",
+			tagline: "t",
+			version: "1",
+			license: "Apache-2.0",
+			copyright: "© 2026 <A&B>",
+			repo: "https://github.com/o/r",
+			nav: [{ label: "Docs", out: "docs/x.html" }],
+			kind: "page",
+		});
+		expect(html).toContain(`content="${CSP.replaceAll("'", "&#39;")}"`);
+		expect(html).toContain("<title>&lt;x&gt; &quot;y&quot; · s</title>");
+		expect(html).toContain("<p>© 2026 &lt;A&amp;B&gt;</p>");
+		expect(html).toContain(
+			'<a class="gh-link" href="https://github.com/o/r" rel="noopener noreferrer">',
+		);
+		expect(html).toContain('href="../assets/style.css"');
+		expect(CSP).toContain("default-src 'none'");
+		expect(CSP).not.toContain("unsafe-inline");
+	});
+});
+
+describe("site builder", () => {
+	const make = () => {
+		const root = mkdtempSync(join(tmpdir(), "site-"));
+		mkdirSync(join(root, "docs"));
+		mkdirSync(join(root, "assets"));
+		writeFileSync(join(root, "assets", "style.css"), "body{}");
+		writeFileSync(join(root, "docs", "a.md"), "# A\n\nSee [b](b.md#part).\n");
+		writeFileSync(join(root, "docs", "b.md"), "# B\n\n## Part\n\ntext\n");
+		// Pages the home template links to.
+		for (const n of ["getting-started", "security", "use-cases", "compare"]) {
+			writeFileSync(join(root, "docs", `${n}.md`), `# ${n}\n`);
+		}
+		const input: SiteInput = {
+			repoRoot: root,
+			outDir: join(root, "dist"),
+			assetsDir: join(root, "assets"),
+			site: {
+				name: "n",
+				tagline: "t",
+				license: "Apache-2.0",
+				copyright: "Copyright 2026 Owner",
+				repo: "https://github.com/steleios-tech/strokepack",
+				version: "1",
+			},
+			docs: [
+				{
+					title: "S",
+					pages: [
+						{ src: "docs/a.md", out: "docs/a.html", label: "A" },
+						{ src: "docs/b.md", out: "docs/b.html", label: "B" },
+					],
+				},
+			],
+			pages: [
+				{
+					src: "docs/getting-started.md",
+					out: "docs/getting-started.html",
+					label: "G",
+				},
+				{ src: "docs/security.md", out: "docs/security.html", label: "S" },
+				{ src: "docs/use-cases.md", out: "use-cases.html", label: "U" },
+				{ src: "docs/compare.md", out: "compare.html", label: "C" },
+			],
+			nav: [{ label: "Docs", out: "docs/a.html" }],
+			home: {
+				hero: {
+					eyebrow: "e",
+					badges: ["Apache-2.0", "<b>"],
+					title: "h",
+					lead: "l",
+					primary: { label: "p", out: "docs/a.html" },
+					secondary: { label: "s", out: "docs/b.html" },
+				},
+				strengths: [],
+				quickstart: { lang: "bash", title: "q", code: "echo hi" },
+				steps: [],
+				iot: [{ title: "Offline", body: "no network", icon: "offline" }],
+				numbers: [],
+				useCases: [],
+				limits: ["none"],
+			},
+		};
+		return { root, input };
+	};
+	const builder = new SiteBuilder(new PrismCodeRenderer());
+
+	test("builds pages with resolved links and copied assets", () => {
+		const { root, input } = make();
+		expect(builder.build(input).pages).toBe(7);
+		expect(
+			readFileSync(join(root, "dist", "docs", "a.html"), "utf8"),
+		).toContain('href="b.html#part"');
+		expect(
+			readFileSync(join(root, "dist", "assets", "style.css"), "utf8"),
+		).toBe("body{}");
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("home page shows the Rust badge, IoT points and the sphere module, escaped", () => {
+		const { root, input } = make();
+		builder.build(input);
+		const home = readFileSync(join(root, "dist", "index.html"), "utf8");
+		expect(home).toContain("Built in Rust");
+		expect(home).toContain('class="rust-icon"');
+		expect(home).toContain("CC-BY 4.0");
+		expect(home).toContain(
+			'href="https://github.com/steleios-tech/strokepack" rel="noopener noreferrer"',
+		);
+		expect(home).toContain("View on GitHub");
+		expect(home).toContain("Offline");
+		expect(home).toContain("&lt;b&gt;");
+		expect(home).not.toContain("<b>");
+		expect(home).toContain('<script type="module" src="assets/sphere.js">');
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("a missing anchor, a broken link and a missing source all fail, together", () => {
+		const { root, input } = make();
+		writeFileSync(
+			join(root, "docs", "a.md"),
+			"# A\n\n[b](b.md#nope) [c](c.md)\n",
+		);
+		input.docs[0]?.pages.push({
+			src: "docs/gone.md",
+			out: "docs/gone.html",
+			label: "G",
+		});
+		expect(() => builder.build(input)).toThrow(BuildError);
+		input.docs[0]?.pages.pop();
+		try {
+			builder.build(input);
+		} catch (e) {
+			const p = (e as BuildError).problems.join("\n");
+			expect(p).toContain("no heading #nope");
+			expect(p).toContain("broken link c.md");
+		}
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("paths outside the repo are refused before anything is written", () => {
+		const { root, input } = make();
+		for (const bad of ["../x.md", "/etc/passwd", "C:/x.md", "docs\\a.md", ""]) {
+			const i = structuredClone(input);
+			i.docs[0]?.pages.push({ src: bad, out: "docs/z.html", label: "Z" });
+			expect(() => builder.build(i)).toThrow(BuildError);
+		}
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("refuses to clean an output folder outside the repo", () => {
+		const { root, input } = make();
+		expect(() => builder.build({ ...input, outDir: tmpdir() })).toThrow(
+			"refusing to clean",
+		);
+		expect(() => builder.build({ ...input, outDir: root })).toThrow(
+			"refusing to clean",
+		);
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("a home page link to an unknown page fails the build", () => {
+		const { root, input } = make();
+		input.home.hero.primary.out = "docs/missing.html";
+		expect(() => builder.build(input)).toThrow("unknown page");
+		rmSync(root, { recursive: true, force: true });
+	});
+});
+
+describe("preview server", () => {
+	const root = mkdtempSync(join(tmpdir(), "serve-"));
+	mkdirSync(join(root, "docs"));
+	writeFileSync(join(root, "index.html"), "<p>home</p>");
+	writeFileSync(join(root, "docs", "a.html"), "<p>a</p>");
+	writeFileSync(join(root, "secret.key"), "k");
+	const server = new StaticServer(root);
+	const get = (path: string, method = "GET") =>
+		server.handle(new Request(`http://127.0.0.1${path}`, { method }));
+
+	test("serves files and folder index pages", () => {
+		expect(resolveRequest(root, "/")).toBe(join(root, "index.html"));
+		expect(resolveRequest(root, "/docs/a.html")).toBe(
+			join(root, "docs", "a.html"),
+		);
+	});
+
+	test("refuses traversal, encodings, NUL, backslashes and unknown types", () => {
+		for (const p of [
+			"/../x.html",
+			"/docs/../../x",
+			"/%2e%2e/x.html",
+			"/a%00.html",
+			"/docs\\a.html",
+			"/%5c..%5cx",
+			"/secret.key",
+			"/%E0%A4%A",
+			"/missing.html",
+		]) {
+			expect(resolveRequest(root, p)).toBeNull();
+		}
+	});
+
+	test("responses carry the security headers; only GET and HEAD", async () => {
+		const ok = get("/");
+		expect(ok.status).toBe(200);
+		expect(await ok.text()).toBe("<p>home</p>");
+		for (const [k, v] of Object.entries(SECURITY_HEADERS))
+			expect(ok.headers.get(k)).toBe(v);
+		expect(ok.headers.get("Content-Security-Policy")).toContain(
+			"frame-ancestors 'none'",
+		);
+		expect(get("/", "POST").status).toBe(405);
+		expect(get("/secret.key").status).toBe(404);
+	});
+
+	test("cleanup", () => {
+		rmSync(root, { recursive: true, force: true });
+	});
+});

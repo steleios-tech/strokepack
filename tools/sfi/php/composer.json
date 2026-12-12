@@ -1,0 +1,36 @@
+{
+	"name": "lang-sphere/sfi",
+	"description": "Reader for the Sealed Flat Index (SFI v2) file format: docs/sfi/README.md",
+	"type": "library",
+	"license": "Apache-2.0",
+	"require": {
+		"php": ">=8.3",
+		"ext-mbstring": "*",
+		"ext-openssl": "*",
+		"ext-pcre": "*"
+	},
+	"require-dev": {
+		"phpunit/phpunit": "12.5.48"
+	},
+	"autoload": {
+		"psr-4": {
+			"LangSphere\\Sfi\\": "src/"
+		}
+	},
+	"autoload-dev": {
+		"psr-4": {
+			"LangSphere\\Sfi\\Tests\\": "tests/"
+		}
+	},
+	"config": {
+		"sort-packages": true,
+		"secure-http": true,
+		"allow-plugins": false,
+		"audit": {
+			"abandoned": "report"
+		}
+	},
+	"scripts": {
+		"test": "phpunit"
+	}
+}

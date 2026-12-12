@@ -1,0 +1,362 @@
+//! Device state for manifest updates: what a device must remember between
+//! updates so a replayed (older) manifest or a reset clock can't fool it.
+//!
+//! ```text
+//! "SPD" | version 1 | last manifest version u64 BE | time floor u64 BE (Unix s)
+//!       | SHA-256 of everything before it (32)
+//! ```
+//!
+//! * **Last manifest version**: the highest version this device accepted.
+//!   A manifest with a lower version is refused (rollback).
+//! * **Time floor**: the latest trusted time seen. The device's time is the
+//!   latest of its clock, the start time it was given (`--start-time`) and
+//!   this floor, so a device without a reliable clock (no RTC, reset after
+//!   power loss) still can't be shown an expired manifest. Time only moves
+//!   forward, which can only expire manifests, never revive one.
+//!
+//! The checksum detects a damaged file; a damaged file is refused (fail
+//! closed), never treated as a fresh device. It is not a secret MAC: anyone
+//! who can write the device's storage can reset it, as they could replace the
+//! binary itself.
+
+use crate::error::PackError;
+use crate::manifest::{Clock, MIN_PLAUSIBLE_UNIX};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+const MAGIC: &[u8; 3] = b"SPD";
+const FORMAT: u8 = 1;
+pub const STATE_BYTES: usize = 3 + 1 + 8 + 8 + 32;
+/// Start times must be before year 10000 (253,402,300,800 s).
+pub const MAX_START_TIME: u64 = 253_402_300_800;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceState {
+    pub manifest_version: u64,
+    pub time_floor: u64,
+}
+
+impl DeviceState {
+    pub fn to_bytes(self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(STATE_BYTES);
+        out.extend_from_slice(MAGIC);
+        out.push(FORMAT);
+        out.extend_from_slice(&self.manifest_version.to_be_bytes());
+        out.extend_from_slice(&self.time_floor.to_be_bytes());
+        let sum = Sha256::digest(&out);
+        out.extend_from_slice(&sum);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Result<Self, PackError> {
+        let bad = |why: &str| PackError::Format(format!("device state file {why}"));
+        if b.len() != STATE_BYTES {
+            return Err(bad("has the wrong length"));
+        }
+        if &b[..3] != MAGIC {
+            return Err(bad("is not a strokepack device state"));
+        }
+        if b[3] != FORMAT {
+            return Err(bad("has an unknown format version"));
+        }
+        let (body, sum) = b.split_at(STATE_BYTES - 32);
+        if Sha256::digest(body).as_slice() != sum {
+            return Err(bad("is damaged (checksum mismatch)"));
+        }
+        let u64_at = |i: usize| u64::from_be_bytes(b[i..i + 8].try_into().expect("8 bytes"));
+        Ok(Self {
+            manifest_version: u64_at(4),
+            time_floor: u64_at(12),
+        })
+    }
+
+    /// Missing file = a fresh device; anything unreadable or damaged fails.
+    pub fn load(path: &Path) -> Result<Self, PackError> {
+        match fs::read(path) {
+            Ok(b) => Self::from_bytes(&b),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(PackError::Io(e)),
+        }
+    }
+
+    /// Temp file + rename: a crash leaves the old state or the new, never half.
+    pub fn save(self, path: &Path) -> Result<(), PackError> {
+        let mut tmp = PathBuf::from(path);
+        tmp.set_extension(format!("tmp{}", std::process::id()));
+        fs::write(&tmp, self.to_bytes())?;
+        fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })?;
+        Ok(())
+    }
+
+    /// The state after accepting a manifest at time `now`: never lower in
+    /// either field.
+    pub fn after_accepting(self, manifest_version: u64, now: u64) -> Self {
+        Self {
+            manifest_version: self.manifest_version.max(manifest_version),
+            time_floor: self.time_floor.max(now),
+        }
+    }
+}
+
+/// The device's time: the latest of its clock and the floors it trusts.
+pub struct FloorClock<'a> {
+    pub clock: &'a dyn Clock,
+    pub floor: u64,
+}
+
+impl Clock for FloorClock<'_> {
+    fn now_unix(&self) -> Result<u64, PackError> {
+        Ok(self.clock.now_unix()?.max(self.floor))
+    }
+}
+
+/// `--start-time`: Unix seconds, `YYYY-MM-DD` (midnight UTC) or
+/// `YYYY-MM-DDTHH:MM:SSZ`. Must be a plausible, set time (2026 or later).
+pub fn parse_start_time(s: &str) -> Result<u64, String> {
+    let t = if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+        s.parse::<u64>()
+            .map_err(|_| "--start-time is too large".to_string())?
+    } else {
+        parse_iso_utc(s).ok_or_else(|| {
+            "--start-time must be Unix seconds, YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ".to_string()
+        })?
+    };
+    if t < MIN_PLAUSIBLE_UNIX {
+        return Err("--start-time must be 2026-01-01 or later".into());
+    }
+    if t >= MAX_START_TIME {
+        return Err("--start-time must be before year 10000".into());
+    }
+    Ok(t)
+}
+
+fn digits(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
+/// `days_from_civil`), for years 1970-9999.
+fn days_from_civil(y: u64, m: u64, d: u64) -> u64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn days_in_month(y: u64, m: u64) -> u64 {
+    match m {
+        2 if (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn parse_iso_utc(s: &str) -> Option<u64> {
+    let (date, time) = match s.len() {
+        10 => (s, None),
+        20 if s.as_bytes()[10] == b'T' && s.ends_with('Z') => (&s[..10], Some(&s[11..19])),
+        _ => return None,
+    };
+    let b = date.as_bytes();
+    if b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let (y, m, d) = (
+        digits(&date[..4])?,
+        digits(&date[5..7])?,
+        digits(&date[8..10])?,
+    );
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+        return None;
+    }
+    let secs = match time {
+        None => 0,
+        Some(t) => {
+            let tb = t.as_bytes();
+            if tb[2] != b':' || tb[5] != b':' {
+                return None;
+            }
+            let (h, mi, se) = (digits(&t[..2])?, digits(&t[3..5])?, digits(&t[6..8])?);
+            if h > 23 || mi > 59 || se > 59 {
+                return None;
+            }
+            h * 3600 + mi * 60 + se
+        }
+    };
+    Some(days_from_civil(y, m, d) * 86_400 + secs)
+}
+
+/// The floor to use now: the stored one and any start time given.
+pub fn floor_of(state: DeviceState, start_time: Option<u64>) -> u64 {
+    state.time_floor.max(start_time.unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixed(u64);
+    impl Clock for Fixed {
+        fn now_unix(&self) -> Result<u64, PackError> {
+            Ok(self.0)
+        }
+    }
+
+    const T: u64 = 1_780_000_000; // 2026-05-28
+
+    #[test]
+    fn state_round_trips_and_is_canonical() {
+        let s = DeviceState {
+            manifest_version: 7,
+            time_floor: T,
+        };
+        let b = s.to_bytes();
+        assert_eq!(b.len(), STATE_BYTES);
+        assert_eq!(DeviceState::from_bytes(&b).unwrap(), s);
+        assert_eq!(
+            DeviceState::from_bytes(&DeviceState::default().to_bytes()).unwrap(),
+            DeviceState::default()
+        );
+    }
+
+    #[test]
+    fn damaged_or_foreign_state_is_refused() {
+        let b = DeviceState {
+            manifest_version: 7,
+            time_floor: T,
+        }
+        .to_bytes();
+        for i in 0..b.len() {
+            let mut bad = b.clone();
+            bad[i] ^= 1;
+            assert!(DeviceState::from_bytes(&bad).is_err(), "byte {i}");
+        }
+        assert!(DeviceState::from_bytes(&b[..b.len() - 1]).is_err());
+        let mut long = b.clone();
+        long.push(0);
+        assert!(DeviceState::from_bytes(&long).is_err());
+        assert!(DeviceState::from_bytes(b"").is_err());
+    }
+
+    #[test]
+    fn load_missing_is_fresh_save_is_atomic() {
+        let dir = std::env::temp_dir().join(format!("spd-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("device.state");
+        let _ = fs::remove_file(&path);
+        assert_eq!(DeviceState::load(&path).unwrap(), DeviceState::default());
+        let s = DeviceState {
+            manifest_version: 3,
+            time_floor: T,
+        };
+        s.save(&path).unwrap();
+        assert_eq!(DeviceState::load(&path).unwrap(), s);
+        fs::write(&path, b"garbage").unwrap();
+        assert!(DeviceState::load(&path).is_err(), "damaged is not fresh");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_only_moves_forward() {
+        let s = DeviceState {
+            manifest_version: 5,
+            time_floor: T,
+        };
+        assert_eq!(
+            s.after_accepting(3, T - 100),
+            s,
+            "an older version or earlier time never lowers it"
+        );
+        assert_eq!(
+            s.after_accepting(6, T + 5),
+            DeviceState {
+                manifest_version: 6,
+                time_floor: T + 5
+            }
+        );
+    }
+
+    #[test]
+    fn floor_clock_takes_the_latest_time() {
+        // A clock that reset to 1970 still reads the floor.
+        assert_eq!(
+            FloorClock {
+                clock: &Fixed(0),
+                floor: T
+            }
+            .now_unix()
+            .unwrap(),
+            T
+        );
+        // A floor never moves a good clock back.
+        assert_eq!(
+            FloorClock {
+                clock: &Fixed(T + 9),
+                floor: T
+            }
+            .now_unix()
+            .unwrap(),
+            T + 9
+        );
+        assert_eq!(floor_of(DeviceState::default(), Some(T)), T);
+        assert_eq!(
+            floor_of(
+                DeviceState {
+                    manifest_version: 0,
+                    time_floor: T + 1
+                },
+                Some(T)
+            ),
+            T + 1
+        );
+        assert_eq!(floor_of(DeviceState::default(), None), 0);
+    }
+
+    #[test]
+    fn start_time_formats() {
+        assert_eq!(parse_start_time("1780000000"), Ok(1_780_000_000));
+        assert_eq!(parse_start_time("2026-01-01"), Ok(MIN_PLAUSIBLE_UNIX));
+        assert_eq!(
+            parse_start_time("2026-01-01T00:00:01Z"),
+            Ok(MIN_PLAUSIBLE_UNIX + 1)
+        );
+        assert_eq!(parse_start_time("2028-02-29"), Ok(1_835_395_200)); // leap day
+        assert_eq!(parse_start_time("2026-12-12T23:59:59Z"), Ok(1_797_119_999));
+    }
+
+    #[test]
+    fn start_time_rejects_bad_input() {
+        for bad in [
+            "",
+            "2025-12-31",           // before 2026: not a set clock
+            "1767225599",           // one second before 2026
+            "2026-13-01",           // month
+            "2026-02-29",           // not a leap year
+            "2026-04-31",           // day
+            "2026-1-01",            // shape
+            "2026-01-01T24:00:00Z", // hour
+            "2026-01-01T00:60:00Z",
+            "2026-01-01T00:00:00", // no Z: no time zones
+            "2026-01-01 00:00:00Z",
+            "+1780000000",
+            "-1",
+            "1e9",
+            "99999999999999999999999", // overflow
+            "253402300800",            // year 10000
+            "now",
+        ] {
+            assert!(parse_start_time(bad).is_err(), "{bad:?}");
+        }
+    }
+}

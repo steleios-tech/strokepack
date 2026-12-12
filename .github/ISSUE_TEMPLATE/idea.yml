@@ -1,0 +1,10 @@
+name: Idea or use case
+description: Suggest a feature, a use case or a documentation change.
+labels: ["idea"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help, and why
+    validations:
+      required: true

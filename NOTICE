@@ -1,0 +1,32 @@
+strokepack and the Language Sphere
+Copyright 2026 Stephen Williams. All rights reserved except as granted by
+the Apache License, Version 2.0.
+
+Created and maintained by Stephen Williams.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components keep their own licenses. Dependencies are listed with
+pinned versions in tools/strokepack/Cargo.lock, bun.lock,
+tools/sfi/python/requirements.txt, tools/sfi/php/composer.lock,
+tools/sfi/go/go.sum and the Java build files under tools/sfi/java.
+
+NIST ACVP test vectors in tools/strokepack/tests/vectors are derived from
+https://github.com/usnistgov/ACVP-Server (a work of the U.S. Government).
+
+The Rust logo on the website (site/src/RustLogo.ts) is from
+https://github.com/rust-lang/rust-artwork, copyright the Rust Foundation,
+licensed CC-BY 4.0 (https://creativecommons.org/licenses/by/4.0/); it was
+recoloured and resized. Rust is a trademark of the Rust Foundation, used here
+only to say strokepack is written in Rust; strokepack is not endorsed by the
+Rust project.
+
+The stylized Lean name on the website (site/src/LeanMark.ts) is shown as
+lean-lang.org provides it. Lean and the Lean logo are trademarks of Lean
+Focused Research Organization, LLC (https://lean-lang.org/trademark-policy/),
+used here only to say that strokepack's proofs are written in the Lean 4 proof
+assistant; strokepack is not affiliated with or endorsed by Lean FRO.
+
+The GitHub mark on the website (site/src/GithubLink.ts) is from GitHub's
+Octicons (https://github.com/primer/octicons), MIT License, and is used only
+to link to this project's GitHub repository.

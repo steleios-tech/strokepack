@@ -1,0 +1,24 @@
+name = "formal"
+version = "0.1.0"
+keywords = ["math"]
+defaultTargets = ["Formal"]
+
+[leanOptions]
+pp.unicode.fun = true # pretty-prints `fun a ↦ b`
+relaxedAutoImplicit = false
+weak.linter.mathlibStandardSet = true
+# Mathlib's copyright-header rule is for the Mathlib repository itself.
+weak.linter.style.header = false
+maxSynthPendingDepth = 3
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.37.0-rc2"
+
+[[lean_lib]]
+name = "Formal"
+
+[[lean_exe]]
+name = "search"
+root = "Main"
