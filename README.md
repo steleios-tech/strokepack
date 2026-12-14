@@ -20,6 +20,10 @@
   <a href="LICENSE">Apache-2.0</a>
 </p>
 
+<p align="center">
+  <img src="docs/assets/banner.png" alt="strokepack: over-the-air updates that prove themselves. Signed, encrypted, post-quantum updates for fleets of drones, chips and cars: CNSA 2.0 ready with ML-DSA-87, core rules proved in Lean 4, mixed fleets updated from one release, verifies offline, built in Rust." width="100%">
+</p>
+
 strokepack packs a release into an archive written as base-3 "strokes" (`\` `|` `/`), compresses and encrypts it (AES-256-GCM), signs it, and numbers it so a device can refuse older releases. It verifies offline, on the device, with no server in the loop.
 
 - <img src="docs/assets/icons/key.svg" width="18" height="18" alt=""> **Signatures:** pure ML-DSA-87 (`sign-keygen --pure-ml-dsa-87`, the form CNSA 2.0 specifies), hybrid Ed25519 + ML-DSA-87 or Ed25519 + ML-DSA-65, or Ed25519 alone for older devices.
