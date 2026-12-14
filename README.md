@@ -1,15 +1,33 @@
-# strokepack
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.png">
+    <img src="docs/assets/logo-light.png" alt="strokepack" width="380">
+  </picture>
+</h1>
 
-**Signed, encrypted, post-quantum software updates for device fleets, with its core rules machine-checked in Lean 4.**
+<p align="center"><strong>Signed, encrypted, post-quantum software updates for device fleets, with its core rules machine-checked in Lean 4.</strong></p>
+
+<p align="center">
+  <a href="https://github.com/steleios-tech/strokepack/actions/workflows/ci.yml"><img src="https://github.com/steleios-tech/strokepack/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+</p>
+
+<p align="center">
+  <a href="https://strokepack.io">Website</a> ·
+  <a href="docs/getting-started.md">Getting started</a> ·
+  <a href="docs/cli.md">CLI reference</a> ·
+  <a href="docs/releases/0.1.0.md">Release notes</a> ·
+  <a href="docs/security.md">Security model</a> ·
+  <a href="LICENSE">Apache-2.0</a>
+</p>
 
 strokepack packs a release into an archive written as base-3 "strokes" (`\` `|` `/`), compresses and encrypts it (AES-256-GCM), signs it, and numbers it so a device can refuse older releases. It verifies offline, on the device, with no server in the loop.
 
-- **Signatures:** pure ML-DSA-87 (`sign-keygen --pure-ml-dsa-87`, the form CNSA 2.0 specifies), hybrid Ed25519 + ML-DSA-87 or Ed25519 + ML-DSA-65, or Ed25519 alone for older devices.
-- **Hashes:** SHA-384 by default, or SHA-512; SHA-256 only to serve older devices.
-- **Fleets:** one signed manifest covers many packs; with Merkle manifests each device checks only its own short proof. Trust roots rotate keys under a threshold of root keys, and roles limit what each signing key may install.
-- **On the device:** rollback protection with a stored version and time floor, A/B slots with trial starts and automatic fallback, and opt-in device binding with per-device keys and monotonic counters (hardware keys and counters through helper programs).
+- <img src="docs/assets/icons/key.svg" width="18" height="18" alt=""> **Signatures:** pure ML-DSA-87 (`sign-keygen --pure-ml-dsa-87`, the form CNSA 2.0 specifies), hybrid Ed25519 + ML-DSA-87 or Ed25519 + ML-DSA-65, or Ed25519 alone for older devices.
+- <img src="docs/assets/icons/hash.svg" width="18" height="18" alt=""> **Hashes:** SHA-384 by default, or SHA-512; SHA-256 only to serve older devices.
+- <img src="docs/assets/icons/fleet.svg" width="18" height="18" alt=""> **Fleets:** one signed manifest covers many packs; with Merkle manifests each device checks only its own short proof. Trust roots rotate keys under a threshold of root keys, and roles limit what each signing key may install.
+- <img src="docs/assets/icons/device.svg" width="18" height="18" alt=""> **On the device:** rollback protection with a stored version and time floor, A/B slots with trial starts and automatic fallback, and opt-in device binding with per-device keys and monotonic counters (hardware keys and counters through helper programs).
 
-Open source under the Apache License 2.0. Built in Rust. Website: <https://strokepack.io>. Source and issues: <https://github.com/steleios-tech/strokepack>
+Open source under the Apache License 2.0. Built in Rust.
 
 ## Quick start
 
