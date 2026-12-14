@@ -31,7 +31,31 @@ import {
  */
 const repo = join(import.meta.dir, "..", "..");
 const exe = StrokepackCli.defaultExe(repo);
-const node = Bun.which("node");
+/**
+ * A real Node.js whose OpenSSL has ML-DSA (3.5 or later), for an independent
+ * check of the signatures. Bun's own `node` stand-in (on the PATH under
+ * `bun run`) does not count. With STROKEPACK_REQUIRE_OPENSSL_CHECK=1 (set in
+ * CI) a missing one fails instead of skipping.
+ */
+function openSslNode(): string | null {
+	const found = Bun.which("node");
+	if (found === null) return null;
+	const probe = Bun.spawnSync(
+		[
+			found,
+			"-e",
+			"if (process.versions.bun) process.exit(3); require('node:crypto').generateKeyPairSync('ml-dsa-87');",
+		],
+		{ stdout: "ignore", stderr: "ignore" },
+	);
+	return probe.exitCode === 0 ? found : null;
+}
+const node = openSslNode();
+if (node === null && process.env.STROKEPACK_REQUIRE_OPENSSL_CHECK === "1") {
+	throw new Error(
+		"STROKEPACK_REQUIRE_OPENSSL_CHECK=1 but no Node.js with ML-DSA (OpenSSL 3.5+) is on the PATH",
+	);
+}
 const ED25519_SIG = 64;
 const ML_DSA_SIG = 3309;
 const ML_DSA_87_SIG = 4627;
@@ -160,7 +184,8 @@ describe.skipIf(!existsSync(exe))("hybrid Ed25519 + ML-DSA-65 signing", () => {
 	});
 
 	test("pack carries both signatures, flagged in the signed header", () => {
-		expect(bytes.subarray(0, 4).toString("latin1")).toBe("SPK\x01");
+		// Version 2: SHA-384, the default (base) suite.
+		expect(bytes.subarray(0, 4).toString("latin1")).toBe("SPK\x02");
 		expect((bytes[4] as number) & 0x60).toBe(0x60); // SIGNED | HYBRID
 	});
 
@@ -410,17 +435,35 @@ describe("schemeAccepted", () => {
 		"ed25519",
 		"ed25519+ml-dsa-65",
 		"ed25519+ml-dsa-87",
+		"ml-dsa-87",
 		"none",
 	];
-	test("a hybrid key takes only its own scheme; others take any", () => {
+	test("a post-quantum key takes only its own scheme", () => {
 		for (const key of all)
 			for (const signed of all) {
-				const hybrid =
-					key === "ed25519+ml-dsa-65" || key === "ed25519+ml-dsa-87";
-				expect(schemeAccepted(key, signed)).toBe(
-					hybrid ? signed === key : true,
-				);
+				const pq = key !== "ed25519" && key !== "none";
+				const want = pq
+					? signed === key
+					: key === "ed25519"
+						? signed !== "ml-dsa-87"
+						: true;
+				expect(schemeAccepted(key, signed)).toBe(want);
 			}
+	});
+	test("pure ML-DSA-87 keys take only pure signatures", () => {
+		expect(schemeAccepted("ml-dsa-87", "ml-dsa-87")).toBe(true);
+		expect(schemeAccepted("ml-dsa-87", "ed25519+ml-dsa-87")).toBe(false);
+		expect(schemeAccepted("ml-dsa-87", "ed25519")).toBe(false);
+		expect(schemeAccepted("ml-dsa-87", "none")).toBe(false);
+		expect(schemeAccepted("ed25519+ml-dsa-87", "ml-dsa-87")).toBe(false);
+		expect(schemeAccepted("ed25519", "ml-dsa-87")).toBe(false);
+	});
+	test("reads pure ML-DSA-87 from the log", () => {
+		const line = `${JSON.stringify({ msg: "unpacked", signature_scheme: "ml-dsa-87", verify_key_scheme: "ml-dsa-87" })}\n`;
+		expect(signatureSchemesFromLog(line)).toEqual({
+			pack: "ml-dsa-87",
+			key: "ml-dsa-87",
+		});
 	});
 	test("reads ML-DSA-87 from the log", () => {
 		const line = `${JSON.stringify({ msg: "unpacked", signature_scheme: "ed25519+ml-dsa-87", verify_key_scheme: "ed25519+ml-dsa-87" })}\n`;
@@ -428,5 +471,101 @@ describe("schemeAccepted", () => {
 			pack: "ed25519+ml-dsa-87",
 			key: "ed25519+ml-dsa-87",
 		});
+	});
+});
+
+describe.skipIf(!existsSync(exe))("pure ML-DSA-87 signing (no Ed25519)", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pure87-sign-"));
+	const key = join(dir, "app.key");
+	const signKey = join(dir, "pure.sign");
+	const verifyKey = join(dir, "pure.pub");
+	const sign87 = join(dir, "hy87.sign");
+	const verify87 = join(dir, "hy87.pub");
+	const input = join(dir, "app.js");
+	const packed = join(dir, "pure.spk");
+	const packed87 = join(dir, "hy87.spk");
+	Bun.spawnSync([exe, "keygen", key]);
+	const gen = Bun.spawnSync([
+		exe,
+		"sign-keygen",
+		signKey,
+		verifyKey,
+		"--pure-ml-dsa-87",
+	]);
+	Bun.spawnSync([exe, "sign-keygen", sign87, verify87, "--ml-dsa-87"]);
+	writeFileSync(input, "console.log('release 7');\n".repeat(40));
+	new StrokepackCli(exe, { keyFile: key }, { signKey }).pack(input, packed, {
+		release: 7,
+	});
+	new StrokepackCli(exe, { keyFile: key }, { signKey: sign87 }).pack(
+		input,
+		packed87,
+		{ release: 7 },
+	);
+	const bytes = Buffer.from(
+		new ByteStrokeCodec().decode(readFileSync(packed, "utf8")),
+	);
+	const sigStart = bytes.length - ML_DSA_87_SIG;
+	const message = bytes.subarray(0, sigStart);
+	const sig = bytes.subarray(sigStart);
+	const pub = () => {
+		const lines = readFileSync(verifyKey, "utf8").trimEnd().split("\n");
+		return {
+			header: lines[0],
+			pq: fromHex((lines[1] ?? "").replace(/^ml-dsa-87 /, "")),
+			count: lines.length,
+		};
+	};
+	const device = (verify: string) =>
+		new StrokepackCli(exe, { keyFile: key }, { verifyKey: verify });
+
+	test("sign-keygen --pure-ml-dsa-87 writes a two-line key file", () => {
+		expect(gen.stderr.toString()).toContain('"scheme":"ml-dsa-87"');
+		const p = pub();
+		expect([p.header, p.count, p.pq.length]).toEqual([
+			"strokepack pq-verify-key v1",
+			2,
+			2592,
+		]);
+		expect(readFileSync(verifyKey, "utf8")).not.toContain("ed25519");
+	});
+
+	test("the pack header flags SIGNED | ML-DSA-87, without HYBRID", () => {
+		expect((bytes[4] as number) & 0xe0).toBe(0xa0);
+	});
+
+	test.skipIf(node === null)(
+		"OpenSSL (Node) verifies the whole signature, bound to its context",
+		() => {
+			const v = (m: Buffer, ctx: string) =>
+				nodeVerifiesMlDsa(pub().pq, m, sig, ctx, SPKI_87);
+			expect(v(message, CONTEXT)).toBe(true);
+			expect(v(message, "strokepack/manifest/v1")).toBe(false);
+			const changed = Buffer.from(message);
+			changed[4] = (changed[4] as number) | 0x40; // claim hybrid
+			expect(v(changed, CONTEXT)).toBe(false);
+		},
+	);
+
+	test("a pure device verifies and reports the scheme", () => {
+		const r = device(verifyKey).unpackToBytes(packed, 1 << 20);
+		expect([r.signature, r.signatureScheme, r.release]).toEqual([
+			"verified",
+			"ml-dsa-87",
+			7,
+		]);
+	});
+
+	test("pure and hybrid never stand in for each other", () => {
+		expect(code(() => device(verifyKey).unpackToBytes(packed87, 1 << 20))).toBe(
+			"signature_failed",
+		);
+		expect(code(() => device(verify87).unpackToBytes(packed, 1 << 20))).toBe(
+			"signature_failed",
+		);
+	});
+
+	test("cleanup", () => {
+		rmSync(dir, { recursive: true, force: true });
 	});
 });

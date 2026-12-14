@@ -1,8 +1,9 @@
 # CI gates, cheapest first; a failing gate stops the ones after it.
 #   1. lint      Biome, rustfmt + clippy, gofmt + go vet
 #   2. types     tsc
-#   3. tests     bun test (with the strokepack binary), cargo test, go test,
-#                website build; readers: Python, PHP, Java SFI readers
+#   3. tests     bun test (with the strokepack binary, root and fleet/),
+#                cargo test, go test;
+#                readers: Python, PHP, Java SFI readers
 #   4. audit     cargo audit, govulncheck, bun audit, composer audit,
 #                pip-audit (also daily, see below)
 #   proofs       Lean build: no sorry, standard axioms only
@@ -30,14 +31,18 @@ concurrency:
 
 env:
   BUN_VERSION: "1.4.4"
+  # Node.js only for the independent OpenSSL (3.5+) check of ML-DSA
+  # signatures in tests/strokepack/HybridSigning.test.ts.
+  NODE_VERSION: "26.13.1"
   GO_VERSION: "1.27.5"
   CARGO_AUDIT_VERSION: "0.23.0"
   GOVULNCHECK_VERSION: "v1.10.0"
-  PYTHON_VERSION: "3.13"
+  # 3.12.3: the Python of Ubuntu 24.04, the most common production base.
+  PYTHON_VERSION: "3.12.3"
   PIP_AUDIT_VERSION: "2.10.1"
   JAVA_VERSION: "24"
-  # Same stable channel as tools/strokepack/rust-toolchain.toml.
-  RUSTUP_TOOLCHAIN: stable
+  # The same pinned release as the rust-toolchain.toml files.
+  RUSTUP_TOOLCHAIN: "1.99.1"
   CARGO_TERM_COLOR: always
   RUST_CRATES: "tools/strokepack tools/sfi/rust"
   # Go modules are found from their go.mod files (a step fails if none).
@@ -45,7 +50,7 @@ env:
 jobs:
   lint:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,7 +67,7 @@ jobs:
         run: bunx biome ci .
       - name: rustfmt and clippy
         run: |
-          rustup component add rustfmt clippy
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal -c rustfmt -c clippy
           for c in $RUST_CRATES; do
             (cd "$c" && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings)
           done
@@ -75,7 +80,7 @@ jobs:
 
   types:
     needs: lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,7 +94,7 @@ jobs:
 
   tests:
     needs: types
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,6 +106,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: cargo test
         run: |
           for c in $RUST_CRATES; do (cd "$c" && cargo test --locked); done
@@ -108,19 +115,30 @@ jobs:
         run: |
           mods=$(find tools -name go.mod -printf '%h\n' | sort); test -n "$mods"
           for m in $mods; do (cd "$m" && go test ./...); done
+      - name: Node.js (nodejs.org, checked against its SHASUMS256.txt)
+        run: |
+          f="node-v${NODE_VERSION}-linux-x64.tar.xz"
+          base="https://nodejs.org/dist/v${NODE_VERSION}"
+          curl -sSfL --proto '=https' "$base/$f" -o "/tmp/$f"
+          curl -sSfL --proto '=https' "$base/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
+          (cd /tmp && grep " $f\$" SHASUMS256.txt | sha256sum -c -)
+          mkdir -p "$HOME/node" && tar -C "$HOME/node" --strip-components=1 -xJf "/tmp/$f"
+          echo "$HOME/node/bin" >> "$GITHUB_PATH"
       - name: bun test (end-to-end tests drive the release binary)
+        env:
+          # The ML-DSA cross-check with OpenSSL must run, never skip.
+          STROKEPACK_REQUIRE_OPENSSL_CHECK: "1"
         run: |
           (cd tools/strokepack && cargo build --release --locked)
           bun install --frozen-lockfile
           bun test
-      - name: Website builds with no broken links, anchors or code languages
-        run: bun run site/build.ts
+          (cd fleet && bun test)
 
   readers:
     # The SFI readers in Python, PHP and Java (Go, Rust and TypeScript run in
     # the tests job). Every reader must pass the shared vectors.
     needs: types
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -162,7 +180,7 @@ jobs:
     # daily schedule.
     needs: [tests, readers]
     if: always() && (github.event_name == 'schedule' || (needs.tests.result == 'success' && needs.readers.result == 'success'))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -174,6 +192,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Install cargo-audit (RustSec, crates.io, locked)
         run: cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
       - name: cargo audit
@@ -210,7 +230,7 @@ jobs:
   proofs:
     if: github.event_name != 'schedule'
     needs: lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
       run:

@@ -20,6 +20,9 @@ pub enum PackError {
     /// An update manifest is past its expiry (or the device clock can't be
     /// trusted to tell): a frozen, old manifest is never accepted.
     Expired(String),
+    /// A/B install: no slot passes its check (or none is committed), so
+    /// nothing may run.
+    NoValidSlot(String),
 }
 
 /// Fixed exit codes, so a device can report exactly why an update failed.
@@ -38,6 +41,7 @@ impl PackError {
             PackError::Io(_) => (15, "io_error"),
             PackError::Signature(_) => (17, "signature_failed"),
             PackError::Expired(_) => (18, "manifest_expired"),
+            PackError::NoValidSlot(_) => (19, "no_valid_slot"),
             PackError::Crypto(_) => (1, "internal"),
         }
     }
@@ -56,6 +60,7 @@ impl fmt::Display for PackError {
             PackError::WrongBase(m) => write!(f, "wrong base: {m}"),
             PackError::Signature(m) => write!(f, "signature: {m}"),
             PackError::Expired(m) => write!(f, "expired: {m}"),
+            PackError::NoValidSlot(m) => write!(f, "no valid slot: {m}"),
         }
     }
 }
@@ -84,6 +89,7 @@ mod tests {
             (PackError::Io(std::io::Error::other("x")), 15, "io_error"),
             (PackError::Signature("x".into()), 17, "signature_failed"),
             (PackError::Expired("x".into()), 18, "manifest_expired"),
+            (PackError::NoValidSlot("x".into()), 19, "no_valid_slot"),
             (PackError::Crypto("x".into()), 1, "internal"),
         ];
         for (e, code, name) in &all {

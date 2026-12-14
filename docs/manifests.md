@@ -20,7 +20,7 @@ The hash is over the decoded pack bytes: header, release, encryption header and 
 | Form | Build output | What a device downloads | Size per device |
 | --- | --- | --- | --- |
 | List (`.spm`) | one file listing every pack | the whole list | grows by one entry per pack |
-| Merkle (`.spp`) | a folder with one proof file per pack | only its own proof | grows by 32 bytes each time the batch doubles |
+| Merkle (`.spp`) | a folder with one proof file per pack | only its own proof | grows by one hash (32, 48 or 64 bytes) each time the batch doubles |
 
 Both forms use the same entries, the same signing keys and the same device checks. strokepack recognises the form from the file's first bytes, so the device passes either one as `--manifest`.
 
@@ -32,7 +32,8 @@ Both forms use the same entries, the same signing keys and the same device check
 entry = name length u8 | name | release u64 BE | hash of the pack (H)
 flags: bit 0 = hybrid signature (Ed25519 64 + ML-DSA-65 3309 bytes);
        without it, Ed25519 only. bit 1 (with bit 0) = the ML-DSA half
-       is ML-DSA-87 (4627 bytes). Only 0, 1 and 3 are accepted.
+       is ML-DSA-87 (4627 bytes); bit 1 alone = ML-DSA-87 only, no
+       Ed25519 (4627 bytes). Only 0, 1, 2 and 3 are accepted.
 ```
 
 The signature covers every byte before it. Entries are sorted by name.
@@ -58,15 +59,7 @@ The tree is the one from RFC 6962 (Certificate Transparency):
 
 The 0x00 and 0x01 prefixes stop a leaf from passing as an inner node. Siblings are listed from the leaf up. A tree of at most 1,024 entries is at most 10 levels deep, so a proof holds at most 10 sibling hashes.
 
-The device downloads less with the Merkle form once a batch is larger than a few packs. Measured with one packed-stroke pack per device (see [stroke-modes.md](stroke-modes.md)):
-
-| Batch | List: device downloads | Merkle: device downloads |
-| --- | --- | --- |
-| 1 | 5.8 KiB | 5.9 KiB |
-| 10 | 6.4 KiB | 6.0 KiB |
-| 100 | 11.7 KiB | 6.0 KiB |
-
-A device also never sees other devices' entries.
+With the list form, what a device downloads grows with every pack in the batch; with the Merkle form it grows by one hash each time the batch doubles, so the Merkle form is smaller once a batch holds more than a few packs. [The pack format](pack-format.md) gives the exact sizes. A device also never sees other devices' entries.
 
 ## Limits
 
@@ -74,7 +67,7 @@ A device also never sees other devices' entries.
 | --- | --- |
 | Packs per manifest | 1 to 1,024 |
 | Pack name | 1 to 64 bytes of `A-Z a-z 0-9 . _ - /`; must not start with `/` or `.`; no `..` or `//` |
-| Largest list manifest | about 108 KiB, signature included |
+| Largest list manifest | at most 145,002 bytes, signature included (1,024 entries, SHA-512, hybrid ML-DSA-87) |
 | Merkle depth | at most 10 |
 | Lifetime | at most 366 days from signing, and at most 366 days ahead of the device's time |
 | Versions, expiry, releases | start at 1 (0 is refused) |
@@ -123,7 +116,7 @@ How the file behaves:
 - A format-1 file (a SHA-256 checksum, 52 bytes) from an earlier build is still read, and the next update rewrites it as format 2.
 - Both fields only go up.
 
-> The checksum detects damage. It is not a secret MAC. Anyone who can write the device's storage can reset the state file, just as they could replace the strokepack binary. Protect it with filesystem permissions or protected storage.
+> Without device binding, the checksum detects damage; it is not a secret MAC. Anyone who can write the device's storage can reset the state file, just as they could replace the strokepack binary. Protect it with filesystem permissions or protected storage, or use [device binding](device-binding.md): with `--device-key` the state file carries an HMAC-SHA-384 under the device's own key, and a monotonic counter refuses older copies.
 
 The state holds **one** manifest version for the whole device. If several publishers (or several trust-root roles) sign manifests for one device, they share that counter. Give each device a single, increasing sequence of manifest versions.
 
@@ -134,7 +127,7 @@ A rollback attack puts back an old, genuine update that has a known bug. strokep
 - **Manifest version.** The device refuses a manifest whose version is lower than the larger of the stored version and `--min-manifest-version`. The same version is accepted again, so a failed install can be retried.
 - **Release.** Each entry lists the pack's release. The device checks that the release in the pack's authenticated header equals the listed one, and refuses a release lower than `--min-release`.
 
-The state file stores the manifest version, not per-pack releases. On the manifest path, `--min-release` comes from the caller. Keep the last installed release yourself (the example fleet runner passes its current release) if you need a per-pack floor.
+The state file stores the manifest version, not per-pack releases. On the manifest path, `--min-release` comes from the caller. If you need a per-pack floor, keep the last installed release yourself and pass it, or install with the A/B slot commands: the slot record keeps a release floor that rises at each commit and refuses any install below it.
 
 The device stores the new manifest version **before** it writes the unpacked output. If the write fails, the same manifest is still accepted next time, but an older one never is.
 
@@ -163,7 +156,7 @@ Use `--trust <trusted-root>` instead of `--verify-key` to check against a trust 
 2. **Fix the time.** The device's time is the latest of its clock, the time floor and `--start-time`.
 3. **Read the manifest.** Oversized files are refused before any work, and so is a hash suite below `--min-hash` or the trust root's suite.
 4. **Choose the keys.** With `--verify-key`, that one key. With `--trust`, the trusted root must be signed by its own threshold, unexpired and expire at most 3 years ahead; then the keys of every role that covers `--name` are candidates. No covering role means refusal.
-5. **Check the signature first.** Nothing after the signed part is read until the signature verifies. A hybrid key accepts only a signature of its own ML-DSA level: it refuses an Ed25519-only manifest (no downgrade), an ML-DSA-87 key refuses an ML-DSA-65 manifest, and an ML-DSA-65 key refuses an ML-DSA-87 one. Each signature type has its own ML-DSA context string (`strokepack/manifest/v1`, `strokepack/merkle-root/v1`), so a pack or trust-root signature can't pass as a manifest signature.
+5. **Check the signature first.** Nothing after the signed part is read until the signature verifies. A hybrid key accepts only a signature of its own ML-DSA level: it refuses an Ed25519-only manifest (no downgrade), an ML-DSA-87 key refuses an ML-DSA-65 manifest, an ML-DSA-65 key refuses an ML-DSA-87 one, and a pure ML-DSA-87 key accepts only pure ML-DSA-87 manifests. Each signature type has its own ML-DSA context string (`strokepack/manifest/v1`, `strokepack/merkle-root/v1`), so a pack or trust-root signature can't pass as a manifest signature.
 6. **Parse strictly.** Exact counts, names in strictly ascending order, no repeated hash, no trailing bytes. For a Merkle proof: the index is in range, the proof has exactly the leaf's depth, and the entry and siblings rebuild the signed root exactly.
 7. **Check expiry, lifetime and version** against the device's time and the stored minimum.
 8. **Match the pack.** The name must be listed, the pack must use the manifest's hash suite and its hash must equal the entry's, its header release must equal the entry's release, and the release must be at least `--min-release`. This stops mix-and-match: a genuine pack listed under another name is refused.
@@ -184,7 +177,7 @@ Every failure has a fixed exit code; see [exit-codes.md](exit-codes.md). The mos
 
 ## What is proved
 
-The manifest and Merkle checks are modelled in Lean 4. See [proofs.md](proofs.md) and sections 5.6 and 5.7 of [thesis.md](thesis.md).
+The manifest and Merkle checks are modelled in Lean 4. See [proofs.md](proofs.md).
 
 - `formal/Formal/Manifest.lean`: entries and the state file round-trip and are canonical; a pack is accepted only under its listed name, hash and release (`authorize_sound`, and `authorize_genuine` with a collision-resistant hash); an accepted manifest was signed, unexpired, within the lifetime and not older than the stored version (`accept_sound`); accepted versions never go down (`accepted_versions_monotone`); a time floor never revives an expired manifest (`floor_never_revives`, `floor_bounded`).
 - `formal/Formal/Merkle.lean` mirrors `merkle.rs` function by function. Every honest proof verifies (`verify_complete`). If node hashing has no collisions, a proof that rebuilds the root has an in-range index and the publisher's path (`verify_sound`). With collision-free leaf hashing too, the accepted entry is the one the publisher listed at that position (`proof_gives_listed_entry`).
@@ -196,4 +189,3 @@ Signatures are an input to these proofs, not something they prove. The hash is a
 - [trust-roots.md](trust-roots.md): key rotation and roles that decide which keys may sign for a name.
 - [security.md](security.md): the threat model and what manifests do not protect.
 - [typescript-api.md](typescript-api.md): `manifest` and `unpackWithManifest` in the TypeScript wrapper.
-- [stroke-modes.md](stroke-modes.md): size and time measurements.

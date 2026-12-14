@@ -7,8 +7,8 @@
  *
  *     cos = (2M + A·√2) / (26·√(q·w))
  *
- * which is exactly the cosine of the two 936-dimensional vectors stored in
- * pgvector (formal/Formal/Proofs.lean: dot_vec, kernelSum_eq). Ranking uses
+ * which is exactly the cosine of the two words' 936-dimensional vectors
+ * (formal/Formal/Proofs.lean: dot_vec, kernelSum_eq). Ranking uses
  * `atLeast`, the TypeScript twin of Lean's `Score.atLeast` (atLeast_iff,
  * rank_correct): no floating point, so no rounding ties or flips.
  */

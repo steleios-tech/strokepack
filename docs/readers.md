@@ -61,13 +61,13 @@ for (const match of index.nearest("brad", 3)) {
 }
 ```
 
-`SealedIndexFile.info(bytes)` reads the visible header without a key. To write a file, build an index with `FlatWordIndex.build(words)` and call `seal(index, "en")`; a fresh random nonce is used each time. The cipher suite defaults to `chacha20`.
+`SealedIndexFile.info(bytes)` reads the visible header without a key. To write a file, build an index with `FlatWordIndex.build(words)` and call `seal(index, "en")`; a fresh random nonce is used each time. The cipher suite defaults to `aes-256-ctr-sha384` (AES-256 with SHA-384, as CNSA 2.0 names); pass another suite to choose `aes-256-ctr-sha512`, `aes-256-ctr` or `chacha20`.
 
 ## Python
 
 The reader is one module, `tools/sfi/python/sfi.py`. It uses the `cryptography` package for ChaCha20, AES-256-CTR and HKDF; HMAC and SHA-256/384/512 come from the standard library.
 
-**Requirements:** Python 3.11 or newer, and pip. The dependencies are pinned with hashes.
+**Requirements:** Python 3.11 or newer, and pip; the tests run on 3.12.3. The dependencies are pinned with hashes.
 
 **Install and test** (from the repository root):
 
@@ -154,7 +154,7 @@ The module is not published, so use it from another module with a `replace` dire
 
 The reader is the library crate `sfi` in `tools/sfi/rust`. It uses RustCrypto crates (`aes`, `ctr`, `chacha20`, `hkdf`, `hmac`, `sha2`) and `unicode-general-category`, all pinned with `=` and locked in `Cargo.lock`. The crate forbids `unsafe` code, and `Debug` never prints key bytes.
 
-**Requirements:** Rust 1.81 or newer (`rust-version` in `Cargo.toml`). On Windows without the MSVC linker, the GNU toolchain works: `cargo +stable-x86_64-pc-windows-gnu test`.
+**Requirements:** Rust 1.81 or newer (`rust-version` in `Cargo.toml`). On Windows without the MSVC linker, the GNU toolchain works: `cargo +1.99.1-x86_64-pc-windows-gnu test`.
 
 **Test** (in `tools/sfi/rust`):
 

@@ -19,7 +19,7 @@ final class SurfaceCipher
     private readonly string $encKey;
     private readonly string $macKey;
 
-    public function __construct(#[\SensitiveParameter] string $key, public readonly CipherSuite $suite = CipherSuite::ChaCha20)
+    public function __construct(#[\SensitiveParameter] string $key, public readonly CipherSuite $suite = CipherSuite::Aes256CtrSha384)
     {
         if (strlen($key) !== self::KEY_BYTES) {
             throw SfiException::invalid('key must be 32 bytes');

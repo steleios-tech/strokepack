@@ -107,14 +107,14 @@ fn empty_and_zero_trust_roots_are_refused() {
     zero_key.extend(std::iter::repeat_n(0u8, HYBRID_PUBLIC_BYTES));
     zero_key.extend_from_slice(&[1, 1, 0, 0, 0]);
     assert!(SignedRoot::parse(&zero_key).is_err());
-    assert!(VerifyKey::from_hybrid_bytes(Scheme::Hybrid, &[]).is_err());
-    assert!(VerifyKey::from_hybrid_bytes(Scheme::Hybrid, &[0; HYBRID_PUBLIC_BYTES]).is_err());
+    assert!(VerifyKey::from_raw_bytes(Scheme::Hybrid, &[]).is_err());
+    assert!(VerifyKey::from_raw_bytes(Scheme::Hybrid, &[0; HYBRID_PUBLIC_BYTES]).is_err());
 }
 
 #[test]
 fn an_unsigned_root_is_never_trusted() {
-    let role = hybrid().to_hybrid_bytes().unwrap();
-    let root_key = hybrid().to_hybrid_bytes().unwrap();
+    let role = hybrid().to_raw_bytes().unwrap();
+    let root_key = hybrid().to_raw_bytes().unwrap();
     let root = trust::Root {
         version: 1,
         expires: 1_800_000_100,

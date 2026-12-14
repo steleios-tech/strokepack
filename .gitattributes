@@ -1,0 +1,13 @@
+# Text files are stored and checked out with LF, on every platform: the
+# tests hash and compare files byte for byte, and the test report's
+# fingerprint must match between Windows and Linux.
+* text=auto eol=lf
+
+# Windows scripts keep CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files.
+*.jar binary
+*.spk binary
+*.sfi binary

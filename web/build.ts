@@ -34,9 +34,10 @@ const tailwind = Bun.spawnSync(
 );
 if (tailwind.exitCode !== 0) process.exit(tailwind.exitCode ?? 1);
 
-// Content hashes in the asset URLs: a new build is never hidden by a cached old one.
+// Content hashes (SHA-384, the base hash) in the asset URLs: a new build is
+// never hidden by a cached old one.
 const hashOf = async (file: string) =>
-	new Bun.CryptoHasher("sha256")
+	new Bun.CryptoHasher("sha384")
 		.update(await readFile(join(dist, file)))
 		.digest("hex")
 		.slice(0, 12);

@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
 	MAX_LANGUAGES,
 	ValidationError,
-	validateDatabaseUrl,
 	validateLanguages,
 } from "../src/domain/validation.ts";
 
@@ -63,36 +62,5 @@ describe("validateLanguages", () => {
 			name: String(i),
 		}));
 		expect(() => validateLanguages(many)).toThrow(/at most/);
-	});
-});
-
-describe("validateDatabaseUrl", () => {
-	test("accepts postgres and postgresql URLs", () => {
-		expect(
-			validateDatabaseUrl("postgres://u:p@localhost:5432/langdb"),
-		).toContain("langdb");
-		expect(validateDatabaseUrl("postgresql://localhost/langdb")).toContain(
-			"langdb",
-		);
-	});
-
-	test.each([
-		[undefined],
-		[""],
-		["not a url"],
-		["mysql://localhost/langdb"],
-		["http://localhost/langdb"],
-		["postgres://localhost"],
-		["postgres://localhost/"],
-	])("rejects %p", (url) => {
-		expect(() => validateDatabaseUrl(url)).toThrow(ValidationError);
-	});
-
-	test("error messages never echo the URL (may contain a password)", () => {
-		try {
-			validateDatabaseUrl("mysql://user:secret@localhost/db");
-		} catch (e) {
-			expect((e as Error).message).not.toContain("secret");
-		}
 	});
 });

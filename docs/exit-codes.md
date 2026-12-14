@@ -31,8 +31,9 @@ No secret is ever written to the log.
 | 15 | `io_error` | A file can't be read or written, or the output exists. |
 | 17 | `signature_failed` | A signature is missing or doesn't verify, or the manifest doesn't cover this pack. |
 | 18 | `manifest_expired` | A manifest or trust root has expired, or the clock can't be trusted. |
+| 19 | `no_valid_slot` | A/B slots: no slot can run, or the slot a command needs fails its check. |
 
-strokepack never exits with 3, 16 or 20 to 22; those belong to the runner. Any code not listed here (for example 101, from a Rust panic) should be treated as `internal`.
+strokepack never exits with 3, 16 or 20 to 23; those belong to the runner. Any code not listed here (for example 101, from a Rust panic) should be treated as `internal`.
 
 ### 1: internal
 
@@ -139,9 +140,19 @@ strokepack never exits with 3, 16 or 20 to 22; those belong to the runner. Any c
 
 **What to do:** publish a fresh manifest (or trust root). On a device without a reliable clock, pass a trusted `--start-time`. The device's time is the latest of its clock, the start time and the stored floor, so time can only move forward.
 
+### 19: no_valid_slot
+
+**When** (the A/B slot commands only):
+
+- `slot-start` finds no slot it may run: nothing is committed, or the committed slot fails its check;
+- `slot-commit` finds that the trial slot fails its check (the trial is marked failed);
+- `slot-verify` finds no committed slot, or a slot that fails its check.
+
+**What to do:** install a release again with `slot-install`. A slot that fails its check has been changed or damaged; on a device, report it as a security event.
+
 ## Codes added by the TypeScript runner
 
-The update runner in `src/strokepack/ExitCodes.ts` uses the same numbering. It maps strokepack's exit codes 1, 2, 10 to 15, 17 and 18 onto the names above, and any other code onto `internal`. It adds these codes, which the `strokepack` binary itself never returns:
+The update runner in `src/strokepack/ExitCodes.ts` uses the same numbering. It maps strokepack's exit codes 1, 2, 10 to 15 and 17 to 19 onto the names above, and any other code onto `internal`. It adds these codes, which the `strokepack` binary itself never returns:
 
 | Exit | Name | Meaning | What to do |
 |---|---|---|---|
@@ -149,6 +160,7 @@ The update runner in `src/strokepack/ExitCodes.ts` uses the same numbering. It m
 | 16 | `bundle_invalid` | The unpacked bundle is not a valid application bundle, or names an unsafe path. | Rebuild the bundle; check the paths it contains. |
 | 20 | `start_failed` | The installed program failed to start. | Check the program and its logs, then fix and republish it. |
 | 21 | `health_failed` | The program started but failed its health check. | As for 20. |
-| 22 | `download_corrupt` | The downloaded pack doesn't match the SHA-256 in its offer: damaged on the way. Retried once; not a security event. | Check the network or mirror, then retry. |
+| 22 | `download_corrupt` | The downloaded pack doesn't match the SHA-384 or SHA-512 digest in its offer: damaged on the way. Retried once; not a security event. | Check the network or mirror, then retry. |
+| 23 | `offer_unsupported` | The offer has no pack the device can verify at or above its hash floor. Nothing was installed. | Offer the device a variant it supports (mixed fleets). |
 
 See [the TypeScript API](typescript-api.md) for how the runner reports these codes.

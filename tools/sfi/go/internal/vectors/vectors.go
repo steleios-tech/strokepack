@@ -53,16 +53,25 @@ type Plane struct {
 
 // Vectors is the whole file.
 type Vectors struct {
-	KDFLabel string   `json:"kdfLabel"`
-	Key      string   `json:"key"`
-	Nonce    string   `json:"nonce"`
-	MacKey   string   `json:"macKey"`
-	Language string   `json:"language"`
-	Words    []string `json:"words"`
-	Alphabet []rune   `json:"alphabet"`
-	Suites   []Suite  `json:"suites"`
-	Queries  []Query  `json:"queries"`
-	Planes   []Plane  `json:"planes"`
+	KDFLabel string    `json:"kdfLabel"`
+	Key      string    `json:"key"`
+	Nonce    string    `json:"nonce"`
+	MacKey   string    `json:"macKey"`
+	Language string    `json:"language"`
+	Words    []string  `json:"words"`
+	Alphabet []rune    `json:"alphabet"`
+	Suites   []Suite   `json:"suites"`
+	Queries  []Query   `json:"queries"`
+	Planes   []Plane   `json:"planes"`
+	KeyFiles []KeyFile `json:"keyFiles"`
+}
+
+// KeyFile is one key-file case: the file's bytes in hex, and the key it
+// decodes to, or nil when every reader must refuse it.
+type KeyFile struct {
+	Name string  `json:"name"`
+	File string  `json:"file"`
+	Key  *string `json:"key"`
 }
 
 // Path is docs/sfi/vectors.json, found from this source file.

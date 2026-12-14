@@ -3,8 +3,10 @@
 @source "./";
 
 @theme {
-	--font-sans: "Archivo", ui-sans-serif, system-ui, sans-serif;
-	--font-mono: "JetBrains Mono", ui-monospace, monospace;
+	/* System fonts only: the demo makes no outside requests. */
+	--font-sans: ui-sans-serif, system-ui, sans-serif;
+	--font-mono:
+		ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
 	--color-paper: light-dark(#ffffff, #111110);
 	--color-ink: light-dark(#151515, #f1efe8);
 	--color-mute: light-dark(#6b6b6b, #a19f97);

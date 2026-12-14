@@ -47,27 +47,3 @@ export function validateLanguages(input: unknown): LanguageInput[] {
 		return { code, name: trimmed };
 	});
 }
-
-/** Accepts only postgres:// or postgresql:// URLs with a host and database. */
-export function validateDatabaseUrl(value: string | undefined): string {
-	if (!value) {
-		throw new ValidationError("DATABASE_URL is not set");
-	}
-	let url: URL;
-	try {
-		url = new URL(value);
-	} catch {
-		throw new ValidationError("DATABASE_URL is not a valid URL");
-	}
-	if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
-		throw new ValidationError(
-			"DATABASE_URL must use postgres:// or postgresql://",
-		);
-	}
-	if (!url.hostname || url.pathname.length <= 1) {
-		throw new ValidationError(
-			"DATABASE_URL must include a host and database name",
-		);
-	}
-	return value;
-}

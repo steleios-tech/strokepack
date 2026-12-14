@@ -7,10 +7,8 @@
 			"!**/data",
 			"!**/node_modules",
 			"!**/web/dist",
-			"!**/site/dist",
-			"!**/test_run/unpacked",
-			"!**/survey_go_test/out",
 			"!**/target",
+			"!reports",
 			"!tools/sfi/java/build",
 			"!tools/sfi/java/.gradle",
 			"!tools/sfi/php/vendor",
@@ -22,17 +20,5 @@
 		"parser": {
 			"tailwindDirectives": true
 		}
-	},
-	"overrides": [
-		{
-			"includes": ["site/assets/**/*.css"],
-			"linter": {
-				"rules": {
-					"style": {
-						"noDescendingSpecificity": "off"
-					}
-				}
-			}
-		}
-	]
+	}
 }

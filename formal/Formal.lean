@@ -9,3 +9,7 @@ import Formal.Merkle
 import Formal.Trust
 import Formal.Schemes
 import Formal.Hashes
+import Formal.Delta
+import Formal.Device
+import Formal.Slots
+import Formal.FleetScenario

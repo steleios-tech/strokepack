@@ -19,7 +19,16 @@ record Vectors(
         List<Integer> alphabet,
         List<Suite> suites,
         List<Query> queries,
-        List<Plane> planes) {
+        List<Plane> planes,
+        List<KeyFileCase> keyFiles) {
+
+    /** A shared key-file case: the file's bytes, and its key or null when refused. */
+    record KeyFileCase(String name, byte[] file, String key) {
+        @Override
+        public String toString() {
+            return name;
+        }
+    }
 
     record Suite(String name, int id, String hash, int tagBytes, String encKey, String macKey,
             String keystreamBytes, String keystream, byte[] file) {
@@ -109,7 +118,12 @@ record Vectors(
                 ints(v.get("alphabet")),
                 suites,
                 queries,
-                planes);
+                planes,
+                ((List<Object>) v.get("keyFiles")).stream().map(o -> {
+                    Map<String, Object> k = (Map<String, Object>) o;
+                    return new KeyFileCase((String) k.get("name"), hex((String) k.get("file")),
+                            (String) k.get("key"));
+                }).toList());
     }
 
     @SuppressWarnings("unchecked")

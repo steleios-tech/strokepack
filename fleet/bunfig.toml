@@ -1,0 +1,3 @@
+[test]
+# This module's own tests (the repository's bunfig limits `bun test` to tests/).
+root = "tests"

@@ -6,7 +6,7 @@ The language sphere gives each language its own plane through the centre of a un
 
 `config/languages.json` is a list of `{ "code", "name" }` objects. The order matters: it fixes each plane's angle. `und` must be the last language. `LanguageSphereService.build` validates the list and appends the shared planes `special`, `emoji` and `math`.
 
-> Adding, removing or reordering a language changes every plane's angle. Stored embeddings must then be rebuilt (`bun run seed` and `bun run seed:words`).
+> Adding, removing or reordering a language changes every plane's angle. Sealed flat indexes must then be rebuilt (`bun run flat build`).
 
 The Lean model keeps its own copy of this list. `tests/LanguagePlanes.test.ts` fails if the copy and `config/languages.json` drift apart.
 
@@ -97,7 +97,7 @@ For two words on one plane, the cosine similarity depends only on two counts ove
 similarity = (2M + A·√2) / (26·√(len(q)·len(w)))
 ```
 
-Words are stored in a PostgreSQL `vector(936)` column with an HNSW cosine index. The same counts drive the exact integer ranking used by the sealed flat index readers (see [readers.md](readers.md)). The integer ranking is proved to match the cosine order.
+Word search does not store these vectors: the flat word index keeps each word's strokes, and the same counts drive its exact integer ranking, in the TypeScript library and every sealed flat index reader (see [readers.md](readers.md)). The integer ranking is proved to match the cosine order.
 
 ## All planes
 
@@ -161,4 +161,3 @@ Angles are for the shipped configuration of 49 planes. "Main range" is the range
 
 - [stroke-script.md](stroke-script.md) for the stroke alphabet.
 - [proofs.md](proofs.md) for the Lean proofs about planes and placement.
-- [thesis.md](thesis.md), chapter 4, for the full description.

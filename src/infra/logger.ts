@@ -20,7 +20,7 @@ const stdSink: LogSink = {
 	},
 };
 
-/** Structured JSON logger. Never pass secrets (DATABASE_URL, passwords) as fields. */
+/** Structured JSON logger. Never pass secrets (keys, passphrases) as fields. */
 export class Logger {
 	constructor(
 		private readonly module: string,

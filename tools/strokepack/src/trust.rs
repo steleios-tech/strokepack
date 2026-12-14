@@ -18,8 +18,9 @@
 //!
 //! ```text
 //! "SPT" | format 1 to 4 | root version u64 BE | expires u64 BE (Unix s)
-//!   | key count u8 (1-16) | keys: [level u8] hybrid public key
-//!       (Ed25519 32 | ML-DSA-65 1952, or with ML-DSA-87 2592)
+//!   | key count u8 (1-16) | keys: [level u8] public key
+//!       (hybrid: Ed25519 32 | ML-DSA-65 1952, or with ML-DSA-87 2592;
+//!       pure: ML-DSA-87 2592)
 //!   | threshold u8 | root key count u8 | root key indices u8 (ascending)
 //!   | role count u8 (0-16) | roles, ascending by name:
 //!       name length u8 | name | key count u8 | key indices u8 (ascending)
@@ -27,14 +28,15 @@
 //!   | signature count u8 (0-32) | signatures, ascending by key id:
 //!       key id (hash of the public key: SHA-256 32, SHA-384 48 or
 //!       SHA-512 64, by format) | [level u8]
-//!       | hybrid signature (3373, or with ML-DSA-87 4691)
+//!       | signature (hybrid 3373, or with ML-DSA-87 4691; pure 4627)
 //! ```
 //!
 //! Format 1 has no level bytes: every key and signature is ML-DSA-65, and
 //! such roots are byte-for-byte what earlier builds wrote. A root that lists
 //! any ML-DSA-87 key is format 2, where each key and each signature starts
-//! with its level, 65 or 87; so a fleet can rotate from ML-DSA-65 keys to
-//! ML-DSA-87 keys (the old root's keys sign the new root). A format-1 root
+//! with its level: 65 or 87 (hybrid), or 187 (ML-DSA-87 alone, no Ed25519
+//! part); so a fleet can rotate from ML-DSA-65 keys to ML-DSA-87 keys, or
+//! to pure ML-DSA-87 keys (the old root's keys sign the new root). A format-1 root
 //! can't hold an ML-DSA-87 signature, so moving back from ML-DSA-87 root
 //! keys to an all-ML-DSA-65 root is refused. Each signature must match the
 //! level of the key that checks it (see `signing`).
@@ -46,7 +48,8 @@
 //! stronger suite, so a fleet moved to SHA-384 can't be moved back.
 //!
 //! Signatures cover every byte before the signature count, with their own
-//! ML-DSA context (`strokepack/root/v1`). Keys are hybrid only and distinct;
+//! ML-DSA context (`strokepack/root/v1`). Keys are post-quantum (hybrid or
+//! pure ML-DSA-87; never Ed25519 alone) and distinct;
 //! a root key can't also be a role key. Signatures by keys the check doesn't
 //! use are ignored; a signature by a key it uses must verify, or the root is
 //! refused (fail closed).
@@ -71,6 +74,8 @@ const FORMAT_3: u8 = 3;
 const FORMAT_4: u8 = 4;
 const LEVEL_65: u8 = 65;
 const LEVEL_87: u8 = 87;
+/// ML-DSA-87 alone (no Ed25519 part).
+const LEVEL_87_PURE: u8 = 187;
 pub const MAX_KEYS: usize = 16;
 pub const MAX_ROLES: usize = 16;
 pub const MAX_PREFIXES: usize = 16;
@@ -99,20 +104,17 @@ fn format_layout(format: u8) -> Result<(HashSuite, bool), PackError> {
     }
 }
 
-/// The scheme of a raw hybrid public key, from its length.
+/// The scheme of a raw public key, from its length (every post-quantum
+/// scheme's key has a different length).
 pub fn key_scheme(raw: &[u8]) -> Result<Scheme, PackError> {
-    match raw.len() {
-        HYBRID_PUBLIC_BYTES => Ok(Scheme::Hybrid),
-        HYBRID_87_PUBLIC_BYTES => Ok(Scheme::Hybrid87),
-        _ => Err(bad("lists a key of the wrong length")),
-    }
+    Scheme::pq_from_public_len(raw.len()).ok_or_else(|| bad("lists a key of the wrong length"))
 }
 
 fn level_byte(scheme: Scheme) -> u8 {
-    if scheme == Scheme::Hybrid87 {
-        LEVEL_87
-    } else {
-        LEVEL_65
+    match scheme {
+        Scheme::Hybrid87 => LEVEL_87,
+        Scheme::MlDsa87 => LEVEL_87_PURE,
+        _ => LEVEL_65,
     }
 }
 
@@ -120,6 +122,7 @@ fn level_scheme(level: u8) -> Result<Scheme, PackError> {
     match level {
         LEVEL_65 => Ok(Scheme::Hybrid),
         LEVEL_87 => Ok(Scheme::Hybrid87),
+        LEVEL_87_PURE => Ok(Scheme::MlDsa87),
         _ => Err(bad(&format!("has unknown ML-DSA level {level}"))),
     }
 }
@@ -153,8 +156,8 @@ pub fn covers(prefix: &str, name: &str) -> bool {
 pub struct Root {
     pub version: u64,
     pub expires: u64,
-    /// Hybrid public keys, raw (`HYBRID_PUBLIC_BYTES` or
-    /// `HYBRID_87_PUBLIC_BYTES` each).
+    /// Post-quantum public keys, raw (`HYBRID_PUBLIC_BYTES`,
+    /// `HYBRID_87_PUBLIC_BYTES` or `PURE_87_PUBLIC_BYTES` each).
     pub keys: Vec<Vec<u8>>,
     pub threshold: u8,
     pub root_keys: Vec<u8>,
@@ -325,7 +328,7 @@ impl SignedRoot {
         let verifiers = root
             .keys
             .iter()
-            .map(|k| VerifyKey::from_hybrid_bytes(key_scheme(k)?, k))
+            .map(|k| VerifyKey::from_raw_bytes(key_scheme(k)?, k))
             .collect::<Result<_, _>>()?;
         Ok(SignedRoot {
             root,
@@ -356,7 +359,7 @@ impl SignedRoot {
             } else {
                 Scheme::Hybrid
             };
-            let len = scheme.hybrid_public_bytes().expect("hybrid");
+            let len = scheme.raw_public_bytes().expect("hybrid");
             keys.push(r.take(len)?.to_vec());
         }
         let threshold = r.u8()?;
@@ -422,7 +425,7 @@ impl SignedRoot {
         for (id, sig) in &self.signatures {
             out.extend_from_slice(id.as_bytes());
             if levels {
-                let scheme = Scheme::hybrid_from_signature_len(sig.len()).expect("checked");
+                let scheme = Scheme::pq_from_signature_len(sig.len()).expect("checked");
                 out.push(level_byte(scheme));
             }
             out.extend_from_slice(sig);
@@ -430,14 +433,14 @@ impl SignedRoot {
         out
     }
 
-    /// Adds `key`'s signature (a hybrid key; any key, so that the previous
-    /// root's keys can approve a rotation). Each key signs once.
+    /// Adds `key`'s signature (a post-quantum key; any key, so that the
+    /// previous root's keys can approve a rotation). Each key signs once.
     pub fn add_signature(&mut self, key: &SignKey) -> Result<KeyId, PackError> {
         let public = key
             .verify_key()
-            .to_hybrid_bytes()
-            .ok_or_else(|| bad("signing keys must be hybrid (Ed25519 + ML-DSA)"))?;
-        if key.scheme() == Scheme::Hybrid87 && self.root.format() == FORMAT_1 {
+            .to_raw_bytes()
+            .ok_or_else(|| bad("signing keys must be post-quantum (hybrid or ML-DSA-87)"))?;
+        if key.scheme() != Scheme::Hybrid && self.root.format() == FORMAT_1 {
             return Err(bad(
                 "lists only ML-DSA-65 keys, so it can't carry an ML-DSA-87 signature",
             ));
@@ -465,7 +468,7 @@ impl SignedRoot {
             let id = &ids[k as usize];
             if let Ok(at) = self.signatures.binary_search_by(|(s, _)| s.cmp(id)) {
                 let sig = &self.signatures[at].1;
-                let scheme = Scheme::hybrid_from_signature_len(sig.len())
+                let scheme = Scheme::pq_from_signature_len(sig.len())
                     .ok_or_else(|| bad("holds a signature of the wrong length"))?;
                 by.verifiers[k as usize].verify_for(&self.signed, sig, scheme, Purpose::Root)?;
                 count += 1;
@@ -567,7 +570,7 @@ impl SignedRoot {
 /// root-key keys/root-a.pub
 /// root-key keys/root-b.pub
 /// role planes keys planes.pub prefixes planes/
-/// hash sha384    # optional: sha256 (the default), sha384 or sha512
+/// hash sha384    # optional: sha384 (the default), sha512 or sha256
 /// ```
 ///
 /// `#` starts a comment. Key files are read through `read_key`.
@@ -581,8 +584,8 @@ pub fn root_from_spec(
     let mut keys: Vec<Vec<u8>> = vec![];
     let index_of = |k: VerifyKey, keys: &mut Vec<Vec<u8>>| -> Result<u8, PackError> {
         let raw = k
-            .to_hybrid_bytes()
-            .ok_or_else(|| bad("keys must be hybrid (Ed25519 + ML-DSA)"))?;
+            .to_raw_bytes()
+            .ok_or_else(|| bad("keys must be post-quantum (hybrid or ML-DSA-87)"))?;
         if let Some(i) = keys.iter().position(|x| *x == raw) {
             return Ok(i as u8);
         }
@@ -708,7 +711,7 @@ mod tests {
 
     fn key_of(scheme: Scheme) -> (SignKey, Vec<u8>) {
         let k = SignKey::generate(scheme).unwrap();
-        let raw = k.verify_key().to_hybrid_bytes().unwrap();
+        let raw = k.verify_key().to_raw_bytes().unwrap();
         (k, raw)
     }
 
@@ -873,7 +876,7 @@ mod tests {
         assert!(
             s.signers_for("p0/x")
                 .iter()
-                .all(|(k, _)| { k.to_hybrid_bytes().unwrap() != ra })
+                .all(|(k, _)| { k.to_raw_bytes().unwrap() != ra })
         );
     }
 
@@ -954,7 +957,7 @@ mod tests {
                 "p.pub" => &rp,
                 _ => return Err(bad("no such key")),
             };
-            VerifyKey::from_hybrid_bytes(key_scheme(raw)?, raw)
+            VerifyKey::from_raw_bytes(key_scheme(raw)?, raw)
         };
         let spec = "# fleet root\nversion 3\nexpires-in 86400\nthreshold 2\nroot-key b.pub\nroot-key a.pub\n\nrole planes keys p.pub prefixes planes/ extra.env\n";
         let root = root_from_spec(spec, NOW, &read).unwrap();
@@ -1097,11 +1100,12 @@ mod tests {
                 "p.pub" => &rp,
                 _ => return Err(bad("no such key")),
             };
-            VerifyKey::from_hybrid_bytes(key_scheme(raw)?, raw)
+            VerifyKey::from_raw_bytes(key_scheme(raw)?, raw)
         };
         let spec = "version 1
 expires-in 86400
 threshold 1
+hash sha256
 root-key a.pub
 role planes keys p.pub prefixes planes/
 ";
@@ -1213,12 +1217,13 @@ role planes keys p.pub prefixes planes/
         let (_, rp) = key();
         let read = |p: &str| {
             let raw = if p == "a.pub" { &ra } else { &rp };
-            VerifyKey::from_hybrid_bytes(key_scheme(raw)?, raw)
+            VerifyKey::from_raw_bytes(key_scheme(raw)?, raw)
         };
         let base = "version 1\nexpires-in 60\nthreshold 1\nroot-key a.pub\nrole r keys p.pub prefixes x/\n";
+        // No hash line: SHA-384, the base.
         assert_eq!(
             root_from_spec(base, NOW, &read).unwrap().hash,
-            HashSuite::Sha256
+            HashSuite::Sha384
         );
         for (line, hash) in [
             ("hash sha256", HashSuite::Sha256),
@@ -1240,5 +1245,65 @@ role planes keys p.pub prefixes planes/
                 "{bad_line}"
             );
         }
+    }
+
+    #[test]
+    fn pure_ml_dsa_87_roots_use_level_187_and_round_trip() {
+        let (a, ra) = key_of(Scheme::MlDsa87);
+        let (b, rb) = key_of(Scheme::MlDsa87);
+        let (_, rr) = key_of(Scheme::MlDsa87);
+        assert_eq!(ra.len(), 2592);
+        let root = root_of(1, 2, &[&ra, &rb], &[&rr]);
+        assert_eq!(root.format(), FORMAT_2);
+        let s = signed(root, &[&a, &b]);
+        let bytes = s.to_bytes();
+        assert_eq!(bytes[21], LEVEL_87_PURE, "first key's level byte");
+        let back = SignedRoot::parse(&bytes).unwrap();
+        assert_eq!(back.to_bytes(), bytes);
+        back.check_self().unwrap();
+        assert!(back.signatures.iter().all(|(_, s)| s.len() == 4627));
+        assert_eq!(back.signers_for("p0/x")[0].0.scheme(), Scheme::MlDsa87);
+        for i in (0..bytes.len()).step_by(97).chain([bytes.len() - 1]) {
+            let mut bad = bytes.clone();
+            bad[i] ^= 0x01;
+            let ok = SignedRoot::parse(&bad).and_then(|r| r.check_self());
+            assert!(ok.is_err(), "byte {i} changed but the root passed");
+        }
+        // A key's level byte must match its length: 187 on a hybrid key, or
+        // 87 on a pure key, is refused.
+        let mut wrong = bytes.clone();
+        wrong[21] = LEVEL_87;
+        assert!(SignedRoot::parse(&wrong).is_err());
+        // Ed25519-only keys never join a root.
+        let classic = SignKey::generate(Scheme::Ed25519).unwrap();
+        assert!(classic.verify_key().to_raw_bytes().is_none());
+        let mut s = SignedRoot::new(root_of(1, 1, &[&ra], &[&rr])).unwrap();
+        let err = s.add_signature(&classic).unwrap_err().to_string();
+        assert!(err.contains("post-quantum"), "{err}");
+        // A format-1 root (all ML-DSA-65) can't carry a pure signature.
+        let (_, r65a) = key_of(Scheme::Hybrid);
+        let (_, r65b) = key_of(Scheme::Hybrid);
+        let mut f1 = SignedRoot::new(root_of(1, 1, &[&r65a], &[&r65b])).unwrap();
+        assert_eq!(f1.root.format(), FORMAT_1);
+        let err = f1.add_signature(&a).unwrap_err().to_string();
+        assert!(err.contains("can't carry"), "{err}");
+    }
+
+    #[test]
+    fn rotation_from_hybrid_to_pure_ml_dsa_87_keys() {
+        let (a, ra) = key_of(Scheme::Hybrid87);
+        let (b, rb) = key_of(Scheme::Hybrid87);
+        let (c, rc) = key_of(Scheme::MlDsa87);
+        let (d, rd) = key_of(Scheme::MlDsa87);
+        let (_, rr) = key_of(Scheme::Hybrid87);
+        let (_, rrp) = key_of(Scheme::MlDsa87);
+        let v1 = signed(root_of(1, 2, &[&ra, &rb], &[&rr]), &[&a, &b]);
+        let v2 = signed(root_of(2, 2, &[&rc, &rd], &[&rrp]), &[&a, &b, &c, &d]);
+        let v2 = SignedRoot::parse(&v2.to_bytes()).unwrap();
+        v1.check_successor(&v2).unwrap();
+        let new_only = signed(root_of(2, 2, &[&rc, &rd], &[&rrp]), &[&c, &d]);
+        assert!(v1.check_successor(&new_only).is_err());
+        let signers = v2.signers_for("p0/x");
+        assert_eq!(signers[0].0.scheme(), Scheme::MlDsa87);
     }
 }

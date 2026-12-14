@@ -1,6 +1,6 @@
 /**
  * Fixed exit codes for an update attempt, so a device can report exactly why
- * it failed. Codes 10-15, 17 and 18 come from strokepack itself (tools/
+ * it failed. Codes 10-15 and 17-19 come from strokepack itself (tools/
  * strokepack/src/error.rs); 16 and 20+ are the runner's own. Never renumber,
  * only add.
  */
@@ -22,11 +22,18 @@ export const EXIT = {
 	/** The update manifest is past its expiry, or the device clock is not
 	 * set (a frozen manifest is never accepted). */
 	manifest_expired: 18,
+	/** A/B install: neither the trial nor the committed slot passed its
+	 * check, so nothing runs (strokepack slot-start). */
+	no_valid_slot: 19,
 	start_failed: 20,
 	health_failed: 21,
-	/** The downloaded pack does not match the sha256 in its offer: damaged
+	/** The downloaded pack does not match the digest in its offer: damaged
 	 * on the way (fleet devices; retried once, never a security event). */
 	download_corrupt: 22,
+	/** The offer has no pack this device can verify: none in a hash suite
+	 * it supports at or above its floor (mixed fleets: the server must
+	 * offer it another variant). Nothing was installed. */
+	offer_unsupported: 23,
 } as const;
 
 export type ExitName = keyof typeof EXIT;

@@ -30,16 +30,34 @@ const CHUNK = 64 * 1024;
  * different labels), so they cannot interfere.
  */
 export function parseKeyFile(text: Uint8Array): Uint8Array {
-	if (text.length > MAX_KEY_FILE_BYTES) {
-		throw new ValidationError("key file must hold 64 hex characters");
+	const bad = () => new ValidationError("key file must hold 64 hex characters");
+	if (text.length > MAX_KEY_FILE_BYTES) throw bad();
+	// The bytes are checked as they are: no text decoding first, which
+	// would drop a byte order mark or replace invalid UTF-8, so every
+	// reader, in every language, accepts exactly the same files.
+	let n = text.length;
+	if (n >= 2 && text[n - 2] === 0x0d && text[n - 1] === 0x0a) n -= 2;
+	else if (n >= 1 && text[n - 1] === 0x0a) n -= 1;
+	if (n !== 64) throw bad();
+	const digit = (b: number) =>
+		b >= 0x30 && b <= 0x39
+			? b - 0x30
+			: b >= 0x61 && b <= 0x66
+				? b - 0x57
+				: b >= 0x41 && b <= 0x46
+					? b - 0x37
+					: -1;
+	const key = new Uint8Array(32);
+	for (let i = 0; i < 32; i++) {
+		const hi = digit(text[2 * i] as number);
+		const lo = digit(text[2 * i + 1] as number);
+		if (hi < 0 || lo < 0) {
+			key.fill(0);
+			throw bad();
+		}
+		key[i] = (hi << 4) | lo;
 	}
-	let s = new TextDecoder().decode(text);
-	if (s.endsWith("\r\n")) s = s.slice(0, -2);
-	else if (s.endsWith("\n")) s = s.slice(0, -1);
-	if (!/^[0-9a-fA-F]{64}$/.test(s)) {
-		throw new ValidationError("key file must hold 64 hex characters");
-	}
-	return Uint8Array.from(Buffer.from(s, "hex"));
+	return key;
 }
 
 /**

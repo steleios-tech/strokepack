@@ -15,7 +15,7 @@ set_option linter.style.header false
    length 1, and cosine distance = 1 − (2M + A√2)/(26√(n·m)) for words on one
    plane.
 5. `rank_correct`: `Score.atLeast` (integers only) agrees with cosine distance,
-   so the exact search ranks words exactly as pgvector's `<=>` would with
+   so the exact search ranks words exactly as cosine distance would with
    infinite precision.
 -/
 
@@ -111,7 +111,7 @@ theorem embed3_dot (φ : ℝ) (a b : Stroke) :
   simp only [embed3, sdot]
   linear_combination (a.dir.1 * b.dir.1) * Real.cos_sq_add_sin_sq φ
 
-/-! ## 4. Word vectors: the 936 numbers stored in pgvector -/
+/-! ## 4. Word vectors: the 936 numbers per word -/
 
 /-- Index (slot, stroke, coordinate); flattened as 39·slot + 3·stroke + coord. -/
 abbrev Idx := Fin 24 × Fin 13 × Fin 3
@@ -133,7 +133,7 @@ noncomputable def Word.vec (φ : ℝ) (w : Word) : Idx → ℝ := fun x =>
 
 noncomputable def dot (u v : Idx → ℝ) : ℝ := ∑ x, u x * v x
 
-/-- pgvector's cosine distance `<=>`. -/
+/-- Cosine distance: 1 minus the cosine similarity. -/
 noncomputable def cosDist (u v : Idx → ℝ) : ℝ :=
   1 - dot u v / (Real.sqrt (dot u u) * Real.sqrt (dot v v))
 

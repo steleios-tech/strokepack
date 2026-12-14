@@ -65,7 +65,7 @@ The encoder (`ByteStrokeCodec`) separates the 6-stroke groups with spaces. The d
 
 Byte mode is limited to 128 KiB (131,072 bytes) per call. This is a guard against very large inputs.
 
-Byte mode is what strokepack calls the *text form* of a pack: 6 strokes per byte, 7 characters on disk with the space. Strokepack also has a *packed form* that stores 5 strokes per byte. See [pack-format.md](pack-format.md) and [stroke-modes.md](stroke-modes.md) for the pack formats and their measured sizes.
+Byte mode is what strokepack calls the *text form* of a pack: 6 strokes per byte, 7 characters on disk with the space. Strokepack also has a *packed form* that stores 5 strokes per byte. See [pack-format.md](pack-format.md) for the pack formats.
 
 ## Properties
 
@@ -133,4 +133,3 @@ The tests in `tests/TernaryStrokeEncoder.test.ts`, `tests/StrokeWriter.test.ts`,
 - [language-planes.md](language-planes.md) places each character on the language sphere.
 - [pack-format.md](pack-format.md) shows how strokepack stores files as strokes.
 - [typescript-api.md](typescript-api.md) lists the TypeScript API.
-- [thesis.md](thesis.md), chapter 3, gives the full background.

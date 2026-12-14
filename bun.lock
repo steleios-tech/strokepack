@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "lang",
+      "name": "strokepack",
       "devDependencies": {
         "@biomejs/biome": "2.6.10",
         "@tailwindcss/cli": "4.3.5",

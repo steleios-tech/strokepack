@@ -14,6 +14,10 @@ pub fn info(fields: &str) {
     emit("info", fields);
 }
 
+pub fn warn(fields: &str) {
+    emit("warn", fields);
+}
+
 pub fn error(fields: &str) {
     emit("error", fields);
 }

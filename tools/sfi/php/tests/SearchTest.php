@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LangSphere\Sfi\Tests;
 
+use LangSphere\Sfi\CipherSuite;
 use LangSphere\Sfi\FlatIndex;
 use LangSphere\Sfi\LanguagePlane;
 use LangSphere\Sfi\SfiException;
@@ -195,6 +196,16 @@ final class SearchTest extends TestCase
     {
         self::assertSame("\2\2\2\2\2", Trits::unpack("\xF2", 5));
         self::assertSame("\1\0\0\0", Trits::unpack(chr(81), 4));
+    }
+
+    public function testDefaultSuiteIsAes256CtrSha384(): void
+    {
+        $c = new SurfaceCipher(str_repeat("\x07", 32));
+        self::assertSame(CipherSuite::Aes256CtrSha384, $c->suite);
+        self::assertSame(48, $c->suite->tagBytes());
+        // Any other suite stays the caller's choice.
+        $chacha = new SurfaceCipher(str_repeat("\x07", 32), CipherSuite::ChaCha20);
+        self::assertSame(CipherSuite::ChaCha20, $chacha->suite);
     }
 
     public function testCipherHidesKeysFromDumps(): void

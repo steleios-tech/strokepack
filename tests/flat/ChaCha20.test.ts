@@ -85,14 +85,14 @@ describe("ChaCha20 (RFC 8439)", () => {
 });
 
 describe("cipher suites", () => {
-	test("registry: names, ids and the IoT-friendly default", () => {
+	test("registry: names, ids and the CNSA 2.0 default", () => {
 		expect(SUITE_NAMES).toEqual([
 			"aes-256-ctr",
 			"chacha20",
 			"aes-256-ctr-sha384",
 			"aes-256-ctr-sha512",
 		]);
-		expect(DEFAULT_SUITE).toBe("chacha20");
+		expect(DEFAULT_SUITE).toBe("aes-256-ctr-sha384");
 		expect(suiteByName("aes-256-ctr").id).toBe(1);
 		expect(suiteByName("chacha20").id).toBe(2);
 		expect(suiteById(1).name).toBe("aes-256-ctr");

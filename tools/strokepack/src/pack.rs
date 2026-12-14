@@ -12,8 +12,9 @@
 //! keyed (encrypted with a key file, not a passphrase), bit 4 = released (a
 //! release number follows the flags; it is part of the authenticated header,
 //! so it can't be edited, and lets a runner refuse older packs), bit 5 =
-//! signed, bit 6 = hybrid signature, bit 7 = its ML-DSA half is ML-DSA-87
-//! (see `SIGNED`, `HYBRID`, `ML_DSA_87`). Version-1 packs without bits 2-7
+//! signed, bit 6 = hybrid signature, bit 7 = the ML-DSA part is ML-DSA-87
+//! (see `SIGNED`, `HYBRID`, `ML_DSA_87`; bits 5 and 7 without bit 6 = pure
+//! ML-DSA-87, no Ed25519 part). Version-1 packs without bits 2-7
 //! are byte-for-byte what earlier builds wrote. When encrypted, everything
 //! before the payload is authenticated (AES-GCM associated data).
 //! The whole thing is then written as strokes, 6 per byte.
@@ -44,7 +45,8 @@ const SIGNED: u8 = 0b10_0000;
 /// cannot be cleared to strip the post-quantum half.
 const HYBRID: u8 = 0b100_0000;
 /// With HYBRID: the ML-DSA half is ML-DSA-87 (4627 bytes), not ML-DSA-65.
-/// Builds that predate it refuse such packs as having unknown flags.
+/// With SIGNED but without HYBRID: the signature is ML-DSA-87 alone (4627
+/// bytes, no Ed25519 part). Builds that predate either refuse such packs.
 const ML_DSA_87: u8 = 0b1000_0000;
 const KNOWN_FLAGS: u8 =
     COMPRESSED | ENCRYPTED | DELTA | KEYED | RELEASED | SIGNED | HYBRID | ML_DSA_87;
@@ -61,10 +63,11 @@ fn scheme_flags(scheme: Option<Scheme>) -> u8 {
         Some(Scheme::Ed25519) => SIGNED,
         Some(Scheme::Hybrid) => SIGNED | HYBRID,
         Some(Scheme::Hybrid87) => SIGNED | HYBRID | ML_DSA_87,
+        Some(Scheme::MlDsa87) => SIGNED | ML_DSA_87,
     }
 }
 
-/// The reverse of `scheme_flags`: exactly the four combinations it writes
+/// The reverse of `scheme_flags`: exactly the five combinations it writes
 /// are accepted, so every signed pack names one scheme (modelled in
 /// `formal/Formal/Schemes.lean`, `packScheme`).
 fn scheme_of_flags(flags: u8) -> Result<Option<Scheme>, PackError> {
@@ -73,10 +76,10 @@ fn scheme_of_flags(flags: u8) -> Result<Option<Scheme>, PackError> {
         SIGNED => Ok(Some(Scheme::Ed25519)),
         f if f == SIGNED | HYBRID => Ok(Some(Scheme::Hybrid)),
         f if f == SIGNED | HYBRID | ML_DSA_87 => Ok(Some(Scheme::Hybrid87)),
-        f if f & HYBRID == 0 => Err(PackError::Format(
-            "ml-dsa-87 flag without the hybrid flag".into(),
+        f if f == SIGNED | ML_DSA_87 => Ok(Some(Scheme::MlDsa87)),
+        _ => Err(PackError::Format(
+            "signature flags without the signed flag".into(),
         )),
-        _ => Err(PackError::Format("hybrid but not signed".into())),
     }
 }
 
@@ -726,6 +729,25 @@ mod tests {
     }
 
     #[test]
+    fn delta_inputs_are_capped_below_u32() {
+        // `delta::diff` writes COPY start/count and ADD length as u32, and the
+        // Lean round trip (`Formal/Delta.lean`, `applyDelta_diffDelta`) assumes
+        // the target under 2^32 bytes and the base under 2^32 lines. The cap
+        // on both files is what guarantees it (a line has at least one byte).
+        const { assert!(MAX_FILE_BYTES < u32::MAX as usize) };
+        let gz = Gzip::default();
+        let p = packer(&gz);
+        let big = vec![b'\n'; MAX_FILE_BYTES + 1];
+        let small = b"x\n".as_slice();
+        for (data, base) in [(small, big.as_slice()), (big.as_slice(), small)] {
+            assert!(matches!(
+                p.pack_with_base(data, Some(base), Options::default(), None),
+                Err(PackError::TooLarge(_))
+            ));
+        }
+    }
+
+    #[test]
     fn unencrypted_pack_with_hidden_trailing_data_is_rejected() {
         let gz = Gzip::default();
         let p = packer(&gz);
@@ -1331,7 +1353,11 @@ mod tests {
         let mut bytes = ByteStrokes.decode(&s, MAX_PACK_BYTES).unwrap();
         bytes[4] |= HYBRID;
         let err = packer(&gz).unpack_bytes(&bytes, None).unwrap_err();
-        assert!(err.to_string().contains("hybrid but not signed"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("signature flags without the signed flag"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1361,12 +1387,13 @@ mod tests {
                 Err(e) => assert!(matches!(e, PackError::Format(_)), "{flags:#010b}"),
             }
         }
-        assert_eq!(accepted, 4);
+        assert_eq!(accepted, 5);
         for s in [
             None,
             Some(Scheme::Ed25519),
             Some(Scheme::Hybrid),
             Some(Scheme::Hybrid87),
+            Some(Scheme::MlDsa87),
         ] {
             assert_eq!(scheme_of_flags(scheme_flags(s)).unwrap(), s);
             // Other flag bits don't change the scheme.
@@ -1397,6 +1424,70 @@ mod tests {
             let (out, _) = device.unpack_bytes(&bytes, secret).unwrap();
             assert_eq!(out, b"app");
         }
+    }
+
+    #[test]
+    fn pure_ml_dsa_87_packs_round_trip_and_refuse_every_other_scheme() {
+        let gz = Gzip::default();
+        let key = Key::generate().unwrap();
+        let (kp, vp) = pair_of(Scheme::MlDsa87);
+        let (ck, _) = pair_of(Scheme::Ed25519);
+        for opts in [keyed_opts(), Options::default()] {
+            let secret = opts.encrypt.then_some(Secret::Key(&key));
+            let bytes = sign_with(&kp, opts, &key);
+            assert_eq!(bytes[4] & SCHEME_FLAGS, SIGNED | ML_DSA_87);
+            assert_eq!(Packer::signature_scheme(&bytes), Some(Scheme::MlDsa87));
+            let classic = sign_with(&ck, opts, &key);
+            assert_eq!(bytes.len() - classic.len(), 4627 - 64, "no Ed25519 part");
+            let device = Packer {
+                verifier: Some(&vp),
+                ..packer(&gz)
+            };
+            let (out, _) = device.unpack_bytes(&bytes, secret).unwrap();
+            assert_eq!(out, b"app");
+            // Any flipped byte, header or signature, is refused.
+            for i in [3, 4, 10, bytes.len() - 4627, bytes.len() - 1] {
+                let mut b = bytes.clone();
+                b[i] ^= 0x01;
+                assert!(device.unpack_bytes(&b, secret).is_err(), "byte {i}");
+            }
+            // Unsigned, or with the signature cut off: refused.
+            let mut stripped = bytes[..bytes.len() - 4627].to_vec();
+            stripped[4] &= !SCHEME_FLAGS;
+            assert!(device.unpack_bytes(&stripped, secret).is_err());
+        }
+        // A pure device refuses every other scheme, and every other device
+        // refuses pure packs.
+        let pure = sign_with(&kp, keyed_opts(), &key);
+        let secret = || Some(Secret::Key(&key));
+        let device = |v| Packer {
+            verifier: Some(v),
+            ..packer(&gz)
+        };
+        for other in [Scheme::Ed25519, Scheme::Hybrid, Scheme::Hybrid87] {
+            let (k, v) = pair_of(other);
+            let theirs = sign_with(&k, keyed_opts(), &key);
+            let err = device(&vp).unpack_bytes(&theirs, secret()).unwrap_err();
+            assert!(
+                err.to_string().contains("requires ml-dsa-87"),
+                "{other:?}: {err}"
+            );
+            let theirs_device = Packer {
+                verifier: Some(&v),
+                ..packer(&gz)
+            };
+            assert!(
+                theirs_device.unpack_bytes(&pure, secret()).is_err(),
+                "{other:?}"
+            );
+        }
+        // Claiming hybrid on a pure pack: the length and the signed flags
+        // both differ, so nothing verifies.
+        let (_, v87) = pair_of(Scheme::Hybrid87);
+        let mut claimed = pure.clone();
+        claimed[4] |= HYBRID;
+        assert!(device(&vp).unpack_bytes(&claimed, secret()).is_err());
+        assert!(device(&v87).unpack_bytes(&claimed, secret()).is_err());
     }
 
     #[test]
@@ -1462,22 +1553,26 @@ mod tests {
                 );
             }
         }
-        // The bit without HYBRID is a format error before any signature work.
+        // Clearing HYBRID turns the claim into pure ML-DSA-87: a hybrid
+        // device refuses the scheme outright.
         let mut lone = p87.clone();
         lone[4] &= !HYBRID;
         let err = device(&v87)
             .unpack_bytes(&lone, Some(Secret::Key(&key)))
             .unwrap_err();
         assert!(
-            err.to_string()
-                .contains("ml-dsa-87 flag without the hybrid flag"),
+            err.to_string().contains("requires ed25519+ml-dsa-87"),
             "{err}"
         );
         let (s, _) = packer(&gz).pack(b"x", Options::default(), None).unwrap();
         let mut unsigned = ByteStrokes.decode(&s, MAX_PACK_BYTES).unwrap();
         unsigned[4] |= HYBRID | ML_DSA_87;
         let err = packer(&gz).unpack_bytes(&unsigned, None).unwrap_err();
-        assert!(err.to_string().contains("hybrid but not signed"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("signature flags without the signed flag"),
+            "{err}"
+        );
     }
 
     #[test]

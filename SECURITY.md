@@ -1,6 +1,6 @@
 # Security policy
 
-strokepack protects software updates, so we treat security reports as our highest priority. This page says how to report a problem privately and what happens next.
+strokepack protects software updates, so security reports have the highest priority. This page says how to report a problem privately and what happens next.
 
 ## Reporting a vulnerability
 
@@ -16,9 +16,9 @@ Please include:
 
 ## What happens next
 
-1. We acknowledge your report within 3 working days.
-2. We confirm or rule out the problem and agree a disclosure date with you, normally within 90 days.
-3. We fix it, add a regression test, and publish an advisory that credits you, unless you prefer not to be named.
+1. The maintainer acknowledges your report within 3 working days.
+2. The maintainer confirms or rules out the problem and agrees a disclosure date with you, normally within 90 days.
+3. The fix ships with a regression test and a published advisory that credits you, unless you prefer not to be named.
 
 ## Supported versions
 
@@ -26,9 +26,9 @@ Until version 1.0, only the latest release receives security fixes.
 
 ## Scope
 
-In scope: the strokepack CLI and formats, the TypeScript wrapper, the SFI readers, and the claims in the documentation and proofs.
+In scope: the strokepack CLI and formats, the TypeScript wrapper, the SFI readers, the fleet module (`fleet/`: device agent, fleet server library and dashboard), and the claims in the documentation and proofs.
 
-Out of scope: weaknesses that need the attacker to already hold the device's keys or write access to its trusted-root or state files. The [security model](docs/security.md) explains why those are trusted.
+Out of scope: weaknesses that need the attacker to already hold the device's keys, or write access to its trusted-root, state or verify-key files. The [security model](docs/security.md) explains why those are trusted. With [device binding](docs/device-binding.md), copied or older state files and slot records are meant to be refused: a way around that is in scope.
 
 ## Known limits
 

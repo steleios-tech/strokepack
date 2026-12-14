@@ -46,9 +46,8 @@ cargo fmt --check
 The conformance tests read `../../../docs/sfi/vectors.json`, so run them
 from inside the repository.
 
-On this Windows machine the MSVC linker is not installed, so use the GNU
-toolchain, which links with MinGW `gcc`:
-`cargo +stable-x86_64-pc-windows-gnu test`.
+On Windows without the MSVC build tools, the GNU toolchain works too (it
+links with MinGW `gcc`): `cargo +1.99.1-x86_64-pc-windows-gnu test`.
 
 ## Crates and why
 
@@ -58,7 +57,7 @@ All versions are pinned with `=` and `Cargo.lock` is kept.
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `aes =0.8.4`, `ctr =0.9.2`        | AES-256-CTR keystream (suite 1). `Ctr128BE` with the block `nonce ‖ 00000000`                                                                                                                |
 | `chacha20 =0.9.1`                 | ChaCha20, RFC 8439 / IETF (96-bit nonce, block counter 0) (suite 2)                                                                                                                          |
-| `hkdf =0.12.4`                    | HKDF-SHA256 for the sub-keys                                                                                                                                                                 |
+| `hkdf =0.12.4`                    | HKDF with SHA-256, SHA-384 or SHA-512 (by cipher suite) for the sub-keys                                                                                                                     |
 | `hmac =0.12.1`                    | HMAC-SHA256/384/512 tag with constant-time `verify_slice`                                                                                                                                    |
 | `sha2 =0.10.9`                    | SHA-256, SHA-384 and SHA-512 for HKDF and HMAC                                                                                                                                               |
 | `unicode-general-category =1.1.0` | std has no API for the Unicode general category, which the language-plane rule (L/M/N) needs. The crate is small, has no dependencies or `unsafe`, is a table lookup and covers Unicode 16.0 |

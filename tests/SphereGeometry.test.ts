@@ -1,10 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-	dot,
-	norm,
-	SphereGeometry,
-	toPgVector,
-} from "../src/services/SphereGeometry.ts";
+import { dot, norm, SphereGeometry } from "../src/services/SphereGeometry.ts";
 
 const g = new SphereGeometry();
 
@@ -45,12 +40,5 @@ describe("SphereGeometry", () => {
 
 	test("dot rejects mismatched lengths", () => {
 		expect(() => dot([1, 2], [1])).toThrow(RangeError);
-	});
-
-	test("toPgVector formats and rejects bad input", () => {
-		expect(toPgVector([1, 0, -0.5])).toBe("[1,0,-0.5]");
-		expect(() => toPgVector([])).toThrow(RangeError);
-		expect(() => toPgVector([1, Number.NaN])).toThrow(RangeError);
-		expect(() => toPgVector([Number.POSITIVE_INFINITY])).toThrow(RangeError);
 	});
 });

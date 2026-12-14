@@ -1,10 +1,10 @@
 # Proofs
 
-The core claims of the project are machine-checked in Lean 4 with Mathlib. The proofs live in `formal/`. They show that the stroke encoding is exact, that the lattice and plane placement are one-to-one, that strokepack's stroke forms are lossless and canonical, and that the manifest, Merkle and trust-root rules do what they promise. There is no `sorry`, and only Lean's standard axioms are used. This page lists what each file proves, how to build it, and where the proofs stop.
+The core claims of the project are machine-checked in Lean 4 with Mathlib. The proofs live in `formal/`. They show that the stroke encoding is exact, that the lattice and plane placement are one-to-one, that strokepack's stroke forms are lossless and canonical, and that the delta, manifest, Merkle and trust-root rules do what they promise. There is no `sorry`, and only Lean's standard axioms are used. This page lists what each file proves, how to build it, and where the proofs stop.
 
 ## What is proved
 
-The library is `Formal`, built from eleven files in `formal/Formal/`. `formal/Formal.lean` imports them all.
+The library is `Formal`, built from fifteen files in `formal/Formal/`. `formal/Formal.lean` imports them all.
 
 | File | What it proves |
 | --- | --- |
@@ -15,9 +15,13 @@ The library is `Formal`, built from eleven files in `formal/Formal/`. `formal/Fo
 | `Planes.lean` | The 49 planes have distinct angles. Each script has one plane (Aramaic's two scripts share one). The resolver never picks an unrelated language. The Persian and Ukrainian fallbacks keep the old behaviour. Placement is strictly increasing and never uses the poles. |
 | `Manifest.lean` | Update manifests and the device state file: encodings round-trip and are canonical; an accepted pack is the listed one (given a collision-resistant hash); accepted versions never go down; a start time or time floor never revives an expired manifest. |
 | `Merkle.lean` | Merkle manifests, mirroring `merkle.rs`: every honest proof verifies, and with collision-free hashing a proof that rebuilds the signed root has the publisher's entry, index and path. |
-| `Schemes.lean` | Signature schemes, mirroring `signing.rs`, `pack.rs` and `manifest.rs`: pack and manifest flags are canonical (each accepted setting names exactly one scheme: Ed25519, hybrid ML-DSA-65 or hybrid ML-DSA-87); every scheme has its own signature length; a hybrid key accepts only its own ML-DSA level with both halves valid (no downgrade); nothing is accepted without Ed25519; roots with any ML-DSA-87 key use format 2. |
+| `Schemes.lean` | Signature schemes, mirroring `signing.rs`, `pack.rs` and `manifest.rs`: pack and manifest flags are canonical (each accepted setting names exactly one scheme: Ed25519, hybrid ML-DSA-65, hybrid ML-DSA-87 or pure ML-DSA-87); every scheme has its own signature length; a post-quantum key accepts only its own scheme with every part valid (no downgrade); nothing is accepted without Ed25519 except pure ML-DSA-87 by a pure key; roots with any ML-DSA-87 key use format 2. |
 | `Trust.lean` | Trust roots, mirroring `trust.rs`: a thief with fewer than the threshold of root keys cannot move a device through any chain; versions never go down; repeated keys cannot inflate a threshold; manifests are accepted only from a role covering the name; root keys and revoked keys never sign. |
 | `Hashes.lean` | Hash suites, mirroring `hash.rs`, `trust.rs` and the minimum-suite checks: the version bytes and root formats name exactly one suite each; a raised minimum never accepts more; a manifest's packs share its suite; a chain of root rotations never lowers the suite; everything accepted under a root meets the root's suite. |
+| `Delta.lean` | Delta updates, mirroring `delta.rs`: applying the delta made from a base and a target rebuilds the target; the operation encoding is canonical; whatever `apply` accepts has the recorded hashes and declared length (at most the cap) and is built only from runs of base lines inside the base and non-empty inserts; a delta of another suite is refused; with collision-resistant hashing a delta applies to one base only and yields its target or nothing. |
+| `Device.lean` | Offline catch-up, joining `Trust.lean` and `Manifest.lean` into one device over any sequence of `trust` and `unpack --manifest --trust` events: a refused event changes nothing; an expired root stops every update while `trust` ignores expiry, so a device catches up through roots that expired meanwhile; a chain with a gap, a thief with fewer than the threshold and a dropped role key are refused; root version, manifest version and time floor never go down, and installed versions never go down across rotations; after catching up, every older or meanwhile-expired manifest is refused. The scenario of `offline_catch_up.rs` is run through the model. |
+| `FleetScenario.lean` | A mixed fleet at different stages, joining `Schemes.lean`, `Hashes.lean`, `Manifest.lean` and `Trust.lean`: a release offered in every scheme serves every device, a post-quantum device takes only packs of its own scheme (a pure ML-DSA-87 device only pure ones), a device's minimum hash suite is respected, a device no variant covers takes nothing, and a replayed manifest is refused. Concrete fleets check root catch-up, skips, gaps, thieves, self-signed roots, rollback, expiry, bad signatures and an unset clock. The scenario of `fleet_stages.rs` is run through the model. |
+| `Slots.lean` | A/B slots and the monotonic counter, mirroring `slots.rs` and `binding.rs`: the floor never goes down and every change raises the generation; nothing below the floor is installed and an install never touches the committed slot; only a started trial is committed, within the starts it was given; only an installed slot at or above the floor runs; the record's rules hold after every change. With a counter, a copy of any earlier record and a deleted record are refused, and power loss between the record write and the counter raise leaves a working device. With a device key, another device's record is refused. The record's MAC is assumed, not modelled. |
 | `Blocks.lean` | Hilbert-ordered block skipping is exact: the block bound is sound, every word in a skipped block would be rejected by the linear scan, and skipping leaves the same k best. |
 
 Two more files sit outside the `Formal` library:
@@ -135,10 +139,11 @@ From `Schemes.lean`, which mirrors the scheme handling in `tools/strokepack/src/
 ```lean
 theorem accepts_iff (key signed : Scheme) (edOk pqOk : Bool) :
     accepts key signed edOk pqOk = true ↔
-      edOk = true ∧ (key = ed25519 ∨ (signed = key ∧ pqOk = true))
+      (key = ed25519 ∧ signed ≠ pure87 ∧ edOk = true) ∨
+      (key ≠ ed25519 ∧ signed = key ∧ (edOk = true ∨ key = pure87) ∧ pqOk = true)
 ```
 
-So a device with a hybrid key accepts only a signature of exactly its own ML-DSA level, with both halves valid: an ML-DSA-87 device never takes an ML-DSA-65 or Ed25519-only signature (`ml_dsa_87_key`), and an ML-DSA-65 device never takes an ML-DSA-87 one (`ml_dsa_65_key_refuses_87`). `packFlags_of_packScheme` and `packScheme_accepts_four` show that of the eight settings of the pack's three signature bits exactly the four the packer writes are accepted; `pack_accepted_level` joins the two: an accepted pack's header names the device's own scheme. Also: `sigBytes_injective`, `manifestFlags_of_manifestScheme`, `manifestScheme_accepts_three`, `hybrid_needs_both`, `accepts_needs_ed`, `accepts_own`, `rootFormat_one_iff` and `rootFormat_eq_two_of_mem`. The Rust tests check the same table (`acceptance_rule_truth_table`, `scheme_flags_are_canonical`). See [security.md](security.md).
+So a device with a hybrid key accepts only a signature of exactly its own ML-DSA level, with both halves valid: an ML-DSA-87 device never takes an ML-DSA-65 or Ed25519-only signature (`ml_dsa_87_key`), an ML-DSA-65 device never takes an ML-DSA-87 one (`ml_dsa_65_key_refuses_87`), a pure ML-DSA-87 device takes only pure ML-DSA-87 signatures (`pure_87_key`), and an Ed25519 device never takes a pure one (`ed25519_key_refuses_pure`). `packFlags_of_packScheme` and `packScheme_accepts_five` show that of the eight settings of the pack's three signature bits exactly the five the packer writes are accepted; `pack_accepted_level` joins the two: an accepted pack's header names the device's own scheme. Also: `sigBytes_injective`, `manifestFlags_of_manifestScheme`, `manifestScheme_accepts_four`, `hybrid_needs_both`, `pq_key_needs_pq`, `accepts_needs_ed_or_pure`, `accepts_own`, `rootFormat_one_iff`, `rootFormat_eq_two_of_mem` and `levelByte_injective`. The Rust tests check the same table (`acceptance_rule_truth_table`, `scheme_flags_are_canonical`). See [security.md](security.md).
 
 ### Hash suites
 
@@ -151,6 +156,43 @@ theorem under_root_at_least {root cli m p : Suite} {entries : List Suite}
 ```
 
 `chain_suite_mono` and `chain_last_at_least` show that a chain of accepted rotations never lowers the suite. Also: `rank_injective`, `digestBytes_injective`, `deltaHeader_injective`, `rootBytes_injective`, `atLeast_sha256`, `atLeast_sha512`, `atLeast_mono`, `atLeast_maxSuite`, `covered_pack_at_least` and `rootFormat_ge_three`. The Rust tests check the same rules (`hash.rs`, `trust.rs`, `pack.rs`). See [hash suites](pack-format.md#hash-suites).
+
+### Delta updates
+
+From `Delta.lean`, which mirrors `tools/strokepack/src/delta.rs` (`lines`, the header, the operation encoding, `diff` and `apply`). The round trip holds for every base and target:
+
+```lean
+theorem applyDelta_diffDelta {dig : Suite → List ℕ → List ℕ}
+    (hd : ∀ s x, (dig s x).length = digestBytes s) (s : Suite) (base target : List ℕ)
+    (pick : ℕ → Option ℕ → ℕ) {maxOut : ℕ} (hT : target.length < 2 ^ 32)
+    (hL : (lines base).length < 2 ^ 32) (hmax : target.length ≤ maxOut) :
+    applyDelta dig s base (diffDelta dig s base target pick) maxOut = some target
+```
+
+`pick` is the base line each copy starts at. The Rust index, its 64-candidate cap and the "continue the last copy" rule only choose among runs, so the theorem covers them for every choice. The two size bounds come from the u32 fields of `COPY` and `ADD`; `pack.rs` caps base and target at 64 MiB before `diff` runs. `applyDelta` parses all operations before running any, while `apply` interleaves the two; both refuse exactly the same deltas.
+
+`applyDelta_sound` treats the delta as hostile: whatever `apply` returns has the output hash the delta records and its declared length (at most the cap), the base has the recorded base hash, the version byte is the pack's suite, and the output is made only of whole runs of base lines inside the base and non-empty inserts (`run_sound`: the output never grows past the declared length while it is rebuilt). With a collision-resistant hash, `applyDelta_genuine` shows that a delta whose header was made for a base and a target yields that target, from that base only, whatever operations follow, and `applyDelta_one_base` that a delta applies to one base only. Also: `decodeOps_encodeOps`, `encodeOps_of_decodeOps` (the operation encoding is canonical), `applyDelta_other_suite`, `header_length` (the header has `deltaHeader` bytes) and `flatten_lines`. The Rust tests check the same cases (`delta.rs`).
+
+### Offline catch-up
+
+From `Device.lean`, which joins the trust-root rules and the manifest rules into one device (`runDev`) that handles any sequence of events: chains offered to `trust`, and manifests offered to `unpack --manifest --trust`. `install` mirrors the `unpack` path: the trusted root must be current at the device's time, a key of a role covering the name must have signed, then the checks of `Manifest.accept`. A refused event changes nothing (`runDev_refused`).
+
+```lean
+theorem offline_catch_up (d : Dev K) (ns : List (Signed K)) (o : Offer K) (k : K)
+    (hself : selfOK d.root.root d.root.valid) (hchain : Chain d.root ns)
+    (hcur : current (last d.root ns) (deviceTime o.clock o.start d.st))
+    (hk : k ∈ signers (last d.root ns).root o.name) (hs : o.sigOK k = true)
+    (hex : deviceTime o.clock o.start d.st < o.expires)
+    (hlife : o.expires - deviceTime o.clock o.start d.st ≤ maxLifetime)
+    (hv : max d.st.version o.minVersion ≤ o.version) (es : List (Event K)) :
+    let d' := runDev d [.trust ns, .install o]
+    d'.root = last d.root ns ∧ d'.st.version = max d.st.version o.version ∧
+      deviceTime o.clock o.start d.st ≤ d'.st.floor ∧
+      ∀ o' : Offer K, (o'.version < o.version ∨ o'.expires ≤ deviceTime o.clock o.start d.st) →
+        install (runDev d' es).root (runDev d' es).st o' = none
+```
+
+Nothing is assumed about the expiry of the device's root or of the roots in the chain: `trust_root` shows `trust` is `Trust.update` after the root's own threshold check, so it never looks at expiry, while `install_expired_root` shows an expired root refuses every install. Also: `trust_gap_refused`, `trust_thief`, `install_revoked`, `install_stale`, `install_rollback`, `install_honest`, `runDev_mono` (root version, manifest version and floor never go down) and `installed_monotone` (installed manifest versions never go down, across rotations). `offline_catch_up_example` runs the 14 steps of `tools/strokepack/tests/offline_catch_up.rs` through the model with `decide`: manifests 1, 5 and 5 (the retry) are installed, everything else is refused.
 
 ### Hilbert-ordered blocks
 
@@ -185,14 +227,14 @@ lake exe search <word> [limit 1-100] [word list]
 
 ## Scope and limits
 
-The proofs are strong, but they are about models. Read them with these limits in mind.
+The proofs are about models. Read them with these limits in mind.
 
 - **Cryptography is assumed, not proved.** Signatures are a Boolean input. Each hash (SHA-256, SHA-384 or SHA-512) is an arbitrary function, assumed injective or collision-free only in the theorems that say so; `Hashes.lean` is about which suite is used, not about the hash functions themselves, which are tested against FIPS 180-4 known answers. Encryption, MACs and compression are a `Layers` structure with stated assumptions. ML-DSA-65, ML-DSA-87 and Ed25519 are tested (both ML-DSA levels against NIST ACVP known-answer vectors, and cross-checked with OpenSSL), not proved.
-- **The code is not extracted from Lean.** The Rust and TypeScript code is written by hand. `Merkle.lean`, `Trust.lean`, `Schemes.lean` and `Hashes.lean` mirror the Rust functions one by one, and the Lean `example`s and the Rust and TypeScript tests check the same values, but nothing proves that the compiled code matches the model.
+- **The code is not extracted from Lean.** The Rust and TypeScript code is written by hand. `Merkle.lean`, `Trust.lean`, `Schemes.lean`, `Hashes.lean`, `Delta.lean`, `Device.lean`, `FleetScenario.lean` and `Slots.lean` mirror the Rust functions one by one, and the Lean `example`s and the Rust and TypeScript tests check the same values, but nothing proves that the compiled code matches the model.
 - **Mixed-script words are not covered.** The word-vector proofs model words whose characters share one plane.
 - **No Unicode tables in Lean.** Lean has no Unicode category tables, so `lake exe search` accepts only ASCII letters and digits, and the resolver's script tests are tested in TypeScript rather than proved.
 - **Floating point is tested, not proved.** Placement is proved over exact rationals; the TypeScript code uses floating point and is tested to invert exactly.
 - **Gzip is not canonical.** `accepted_is_genuine` assumes canonical compression. For real packs it means the accepted bytes are the publisher's sealed bytes, which is what the signature covers.
 - **Some parts are tested only.** The top-k heap and the Hilbert transform are tested, not proved.
 
-For the full list of theorems and their assumptions, see [thesis.md](thesis.md), chapter 5. For the security model as a whole, see [security.md](security.md).
+For the security model as a whole, see [security.md](security.md).

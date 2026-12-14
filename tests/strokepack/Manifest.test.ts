@@ -386,8 +386,9 @@ describe.skipIf(!existsSync(exe))("update manifests (strokepack)", () => {
 		});
 
 		test("the signed root matches an independent RFC 6962 computation", () => {
+			// The packs use the default suite, SHA-384, so the tree does too.
 			const sha = (...parts: Uint8Array[]) => {
-				const h = createHash("sha256");
+				const h = createHash("sha384");
 				for (const p of parts) h.update(p);
 				return new Uint8Array(h.digest());
 			};
@@ -416,11 +417,12 @@ describe.skipIf(!existsSync(exe))("update manifests (strokepack)", () => {
 			const sizes = names.map((n) => readFileSync(proofOf(n)).length);
 			expect(Math.min(...sizes)).toBe(written.proofBytesMin ?? 0);
 			expect(Math.max(...sizes)).toBe(written.proofBytesMax ?? 0);
-			// header + root block 55 + hybrid signature 3373 + entry + 3 siblings,
-			// at about 7 characters a byte in text form (6 strokes + separator)
-			expect(Math.max(...sizes)).toBeLessThan(7 * 3600);
+			// header + root block + hybrid signature 3373 + entry + 3 siblings
+			// (48-byte SHA-384 hashes), at about 7 characters a byte in text
+			// form (6 strokes + separator)
+			expect(Math.max(...sizes)).toBeLessThan(7 * 3700);
 			expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThan(
-				7 * (2 * 32 + 8),
+				7 * (2 * 48 + 8),
 			); // leaf 4 has 1 sibling, the rest 3;
 		});
 

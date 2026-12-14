@@ -1,21 +1,26 @@
 # strokepack
 
-**Signed, encrypted, post-quantum software updates with a formally verified core.**
+**Signed, encrypted, post-quantum software updates for device fleets, with its core rules machine-checked in Lean 4.**
 
-strokepack packs a release into an archive written as base-3 "strokes" (`\` `|` `/`). It compresses and encrypts the archive, signs it with hybrid Ed25519 + ML-DSA-65 signatures (or ML-DSA-87, `sign-keygen --ml-dsa-87`), and numbers it so a device can refuse older releases. Hashes use SHA-256 by default, or SHA-384 or SHA-512 (`pack --hash`). One signed Merkle manifest can cover a whole fleet, and each device checks only its own short proof. The core rules (exact encoding, lossless packing, sound Merkle proofs, threshold key rotation) are machine-checked in Lean 4.
+strokepack packs a release into an archive written as base-3 "strokes" (`\` `|` `/`), compresses and encrypts it (AES-256-GCM), signs it, and numbers it so a device can refuse older releases. It verifies offline, on the device, with no server in the loop.
 
-Open source under the Apache License 2.0. Built in Rust. Source and issues: <https://github.com/steleios-tech/strokepack>
+- **Signatures:** pure ML-DSA-87 (`sign-keygen --pure-ml-dsa-87`, the form CNSA 2.0 specifies), hybrid Ed25519 + ML-DSA-87 or Ed25519 + ML-DSA-65, or Ed25519 alone for older devices.
+- **Hashes:** SHA-384 by default, or SHA-512; SHA-256 only to serve older devices.
+- **Fleets:** one signed manifest covers many packs; with Merkle manifests each device checks only its own short proof. Trust roots rotate keys under a threshold of root keys, and roles limit what each signing key may install.
+- **On the device:** rollback protection with a stored version and time floor, A/B slots with trial starts and automatic fallback, and opt-in device binding with per-device keys and monotonic counters (hardware keys and counters through helper programs).
+
+Open source under the Apache License 2.0. Built in Rust. Website: <https://strokepack.io>. Source and issues: <https://github.com/steleios-tech/strokepack>
 
 ## Quick start
 
 ```bash
-# Build (Rust stable)
+# Build (Rust 1.99.1, pinned; rustup installs it)
 cargo build --release --manifest-path tools/strokepack/Cargo.toml
 alias strokepack="$PWD/tools/strokepack/target/release/strokepack"
 
-# Keys: one for encryption, one hybrid signing pair
+# Keys: one for encryption, one signing pair (pure ML-DSA-87)
 strokepack keygen ./keys/release.key
-strokepack sign-keygen ./keys/sign.key ./keys/sign.pub
+strokepack sign-keygen ./keys/sign.key ./keys/sign.pub --pure-ml-dsa-87
 
 # Build server: encrypt, sign and number the release
 STROKEPACK_KEY_FILE=./keys/release.key STROKEPACK_SIGN_KEY=./keys/sign.key \
@@ -26,56 +31,77 @@ STROKEPACK_KEY_FILE=./keys/release.key STROKEPACK_VERIFY_KEY=./keys/sign.pub \
   strokepack unpack ./app-v1.spk ./app.tar --min-release 1
 ```
 
-Secrets are never passed on the command line: key files and passphrases come from files or environment variables.
+strokepack needs no database or server: it is one binary and files on disk. Nothing in the repository needs a database.
+
+Secrets are never passed on the command line: key files and passphrases come from files or environment variables. [Getting started](docs/getting-started.md) continues with manifests, trust roots and A/B installs.
+
+## How it is tested
+
+Every behaviour below is checked by tests that drive the real `strokepack` binary as a device would, and compare the device's files byte for byte after every refused step:
+
+| Scenario | Test |
+|---|---|
+| A device offline for six months catches up through three root rotations; expired, forged and older updates are refused | `tools/strokepack/tests/offline_catch_up.rs` |
+| A mixed fleet: devices on four signature schemes and trust-root devices at different stages, one of them under attack | `tools/strokepack/tests/fleet_stages.rs` |
+| A/B install: trial, commit, automatic fallback, abort, tampering | `tools/strokepack/tests/ab_install.rs` |
+| Device binding and binding profiles across a fleet | `tools/strokepack/tests/device_binding.rs`, `binding_profiles.rs` |
+| Every command fed missing, malformed and random input: documented exit codes only, no panic, no file changed on refusal | `tools/strokepack/tests/cli_robustness.rs` |
+| One set of conformance vectors run by the readers in six languages and the CLI | `docs/sfi/vectors.json` |
+
+The Lean 4 models prove the core rules (exact encoding, lossless packing, sound Merkle proofs, threshold key rotation, rollback and A/B rules, no signature downgrade); [formal proofs](docs/proofs.md) states each theorem and its scope. The proofs are about models of the code: the Rust code is tested against the same cases, not extracted from the proofs.
+
+To run every suite and gate and produce a test and verification report with per-scenario results:
+
+```bash
+bun install --frozen-lockfile
+bun run tools/report/collect.ts && bun run tools/report/render.ts   # writes reports/test-report.html
+```
 
 ## What's in the repository
 
 | Path | What it is |
 |---|---|
-| `tools/strokepack/` | The strokepack CLI (Rust) |
+| `tools/strokepack/` | The strokepack CLI (Rust) and its end-to-end scenario tests |
 | `src/strokepack/` | TypeScript wrapper around the CLI |
-| `src/services/`, `config/` | The stroke script, the 46 language planes and the sealed word index (TypeScript) |
-| `tools/sfi/` | Sealed-index readers in Python, Go, Rust, PHP and Java |
-| `formal/` | Lean 4 proofs |
-| `docs/` | Documentation (also built into the website) |
-| `site/` | The static website generator |
+| `fleet/` | Device agent, fleet server core (a library: no network server yet) and a read-only dashboard page |
+| `src/services/`, `src/cli/`, `config/` | The stroke script, the 46 language planes and the sealed word index (TypeScript) |
+| `web/` | A browser viewer for the language sphere and the stroke script (`bun run web:serve`) |
+| `tools/sfi/` | Sealed-index readers in Go, Rust, Python, PHP and Java |
+| `formal/` | Lean 4 models and proofs |
+| `tools/report/` | Runs every suite and renders the test and verification report |
+| `docs/` | Documentation |
 
 ## Documentation
 
-Build the website locally and open it in a browser:
-
-```bash
-bun install
-bun run site:serve        # http://127.0.0.1:4321/
-```
-
-Or read the Markdown directly:
-
 - [Getting started](docs/getting-started.md), [CLI reference](docs/cli.md), [exit codes](docs/exit-codes.md)
-- [Pack format](docs/pack-format.md), [manifests and Merkle proofs](docs/manifests.md), [trust roots and roles](docs/trust-roots.md)
+- [Pack format](docs/pack-format.md), [manifests and Merkle proofs](docs/manifests.md), [trust roots and roles](docs/trust-roots.md), [device binding](docs/device-binding.md)
 - [Security model](docs/security.md) and [formal proofs](docs/proofs.md)
-- [TypeScript API](docs/typescript-api.md) and [readers in six languages](docs/readers.md)
+- [TypeScript API](docs/typescript-api.md), [readers in six languages](docs/readers.md) and the [sealed index format](docs/sfi/README.md)
+- [The stroke script](docs/stroke-script.md), [language planes](docs/language-planes.md) and [Hilbert-ordered search](docs/hilbert-order.md)
+- [TypeScript library tools](docs/library-tools.md): the word list, every `bun run` script and the web demo
 
 ## Status and limits
 
 strokepack is at version 0.1. Before you rely on it, know what it does not do:
 
-- **It has had no independent security audit,** and neither has the ML-DSA library it uses. The hybrid rule means Ed25519 must verify too.
-- **It has no fleet server, dashboard or A/B installer.** It secures the package; pair it with your device agent.
+- **It has had no independent security audit,** and neither has the ML-DSA library it uses. NIST ACVP known-answer tests run in the test suite; tests are not an audit.
+- **Its cryptographic modules are not FIPS 140-3 validated.** strokepack implements the CNSA 2.0 algorithms its functions use (ML-DSA-87, SHA-384 or SHA-512, AES-256) and is CNSA 2.0 ready: to meet CNSA 2.0 requirements, run these algorithms in FIPS 140-3 validated modules.
+- **The fleet module has no network server yet:** no HTTP/TLS transport, database or operator sign-in. The device agent and the fleet server core are tested in-process.
 - **It has no transparency log.**
-- **Its cryptographic modules are not FIPS 140-3 validated.** strokepack implements the CNSA 2.0 algorithms its functions use (ML-DSA-87, SHA-384 or SHA-512, AES-256). It is CNSA 2.0 ready: to meet CNSA 2.0 requirements, run these algorithms in FIPS 140-3 validated modules. With `--ml-dsa-87`, `--hash sha512` and a key file, every security property rests on a NIST security level 5 primitive.
 
-The [security model](docs/security.md) has the full list.
+The [security model](docs/security.md) has the full list, including the documented protocol limits.
 
 ## Checks
 
+The main gates, as CI runs them (lint → types → tests → audit):
+
 ```bash
-bunx biome ci . && bunx tsc --noEmit                                   # lint, types
-cargo test --release --manifest-path tools/strokepack/Cargo.toml       # Rust
-bun test                                                               # TypeScript
+bunx biome ci . && bunx tsc --noEmit                         # lint, types
+cargo test --locked --manifest-path tools/strokepack/Cargo.toml
+bun test && (cd fleet && bun test)                           # TypeScript, fleet module
 ```
 
-CI runs these gates in order (lint → types → tests → audit), plus the reader suites in every language and the Lean proofs. See [CONTRIBUTING.md](CONTRIBUTING.md).
+CI also runs the reader suites in every language, the Lean proofs and the dependency audits; see `.github/workflows/ci.yml` and [CONTRIBUTING.md](CONTRIBUTING.md). `tools/report/collect.ts` runs every gate and suite except the dependency audits, which need network access to the advisory databases.
 
 ## Security
 

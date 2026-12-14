@@ -10,7 +10,7 @@ strokepack compresses a file, optionally encrypts it, optionally signs it, and w
 
 The stroke alphabet and byte mode are fixed, public and fully documented. Anyone who sees a pack can decode the strokes back to bytes in a few lines of code. This follows Kerckhoffs's principle: the system must stay secure when everything except the key is known.
 
-All protection comes from standard primitives: AES-256-GCM, PBKDF2-HMAC, SHA-256, SHA-384 or SHA-512, Ed25519, and ML-DSA-65 or ML-DSA-87. An unencrypted pack is only compressed and re-encoded. Its content is readable by anyone.
+All protection comes from standard primitives: AES-256-GCM, PBKDF2-HMAC, SHA-256, SHA-384 or SHA-512, Ed25519, and ML-DSA-65 or ML-DSA-87 (hybrid with Ed25519, or ML-DSA-87 alone). An unencrypted pack is only compressed and re-encoded. Its content is readable by anyone.
 
 ## Threat model
 
@@ -25,7 +25,7 @@ All protection comes from standard primitives: AES-256-GCM, PBKDF2-HMAC, SHA-256
 ### What the attacker cannot do
 
 - Change the strokepack binary, or the program that calls it, on the device.
-- Write the device's trusted root file, device state file or verify key file.
+- Write the device's trusted root file, device state file or verify key file. (With opt-in [device binding](device-binding.md), copies of the state file and slot record from another device, and older copies of the device's own files when a counter is used, are refused; see below.)
 - Obtain the build server's signing key (for single-key setups) or a threshold of root keys (for trust roots).
 - Break the hash in use (SHA-256, SHA-384 or SHA-512), AES-256-GCM, or both Ed25519 and the ML-DSA level in use at once.
 
@@ -37,11 +37,11 @@ If an attacker can do any of the second list, strokepack's guarantees do not hol
 | --- | --- | --- |
 | Confidentiality | AES-256-GCM | Only for packs made with `--encrypt`. |
 | Integrity | GCM tag over header and payload; SHA-256, SHA-384 or SHA-512 in manifests | Any changed byte or stroke is refused. |
-| Authenticity | Ed25519, or hybrid Ed25519 + ML-DSA-65 or ML-DSA-87 signatures | Only when the device has a verify key or trust root. |
+| Authenticity | Ed25519, hybrid Ed25519 + ML-DSA-65 or ML-DSA-87, or pure ML-DSA-87 signatures | Only when the device has a verify key or trust root. |
 | Rollback | Authenticated release number; manifest version in the device state file | See the limits below. |
 | Freeze | Manifest expiry, at most 366 days; trust-root expiry, at most about 3 years | Bounds the attack to the remaining lifetime; does not stop it. |
 | Mix-and-match | Manifest entries bind name, release and pack hash | A genuine pack under another name is refused. |
-| Signature downgrade | A hybrid key accepts only signatures of its own ML-DSA level | The hybrid and ML-DSA-87 flags are themselves signed. Proved in `formal/Formal/Schemes.lean`. |
+| Signature downgrade | A post-quantum key (hybrid or pure) accepts only signatures of its own scheme | The hybrid and ML-DSA-87 flags are themselves signed. Proved in `formal/Formal/Schemes.lean`. |
 | Cross-use of signatures | Separate ML-DSA contexts and magic bytes per purpose | A pack signature can't pass as a manifest or root signature. |
 | Hash downgrade | The suite is in the version byte, which is signed and authenticated; `--min-hash`; a trust root's suite is a minimum; a new root can't lower it | Checked before any signature check or key derivation. Proved in `formal/Formal/Hashes.lean`. |
 | Single key compromise | Trust roots: threshold root keys, scoped roles | A stolen role key signs only for its own names. |
@@ -58,7 +58,7 @@ A device enforces signatures only when it is given a verify key (`--verify-key` 
 
 - **Plaintext after unpacking.** Once written to disk or memory, the output is as safe as that location.
 - **Length.** Encryption hides content but not size. The size of a pack or delta shows roughly how much changed. Packs are compressed before encryption; strokepack does not pad.
-- **Writers of device storage.** Anyone who can write the trusted root file, the device state file or the verify key file controls the device's update decisions. The state file's checksum detects damage; it is not a secret MAC.
+- **Writers of device storage.** Anyone who can write the trusted root file, the device state file or the verify key file controls the device's update decisions. Without device binding, the state file's checksum detects damage; it is not a secret MAC. With `--device-key`, the state file and slot record carry an HMAC-SHA-384 under the device's own key, and a monotonic counter refuses older copies (see [device-binding.md](device-binding.md)).
 - **Freeze within the lifetime.** An attacker can keep serving a still-valid manifest until it expires. Choose short lifetimes if freshness matters.
 - **A wrong clock that runs ahead.** A device clock set far in the future expires manifests early (a denial of service). A clock that was never set is detected only if it reads before 2026-01-01.
 - **Per-pack release floors on the manifest path.** The device state stores the manifest version, not each pack's release. `--min-release` comes from the caller.
@@ -74,10 +74,11 @@ A device enforces signatures only when it is given a verify key (`--verify-key` 
 | --- | --- | --- |
 | Encryption | AES-256-GCM | Random 96-bit IV per pack; the header (flags, release, encryption header) is associated data. |
 | Key from a key file | Random 256-bit key | Used directly; nothing to guess, so no slow derivation. |
-| Key from a passphrase | PBKDF2-HMAC with the pack's hash (SHA-256 by default) | 600,000 rounds by default, 16-byte random salt; unpack refuses fewer than 600,000 or more than 5,000,000 rounds. Passphrases are 12 to 1,024 characters, not only whitespace. |
+| Key from a passphrase | PBKDF2-HMAC with the pack's hash (SHA-384 by default) | 600,000 rounds by default, 16-byte random salt; unpack refuses fewer than 600,000 or more than 5,000,000 rounds. Passphrases are 12 to 1,024 characters, not only whitespace. |
 | Signatures (classic) | Ed25519 (`ed25519-dalek`) | Strict verification; weak (small-order) public keys refused. |
 | Signatures (hybrid) | Ed25519 + ML-DSA-65 (FIPS 204, category 3; the default) or Ed25519 + ML-DSA-87 (category 5, `sign-keygen --ml-dsa-87`) | Both signatures over the same bytes; **both** must verify. ML-DSA signing is hedged (randomized). |
-| Hashes | SHA-256 (default), SHA-384 or SHA-512 | Chosen per pack (`pack --hash`) and per trust root (`hash` line). Used for manifest entries, the Merkle tree (RFC 6962), key ids and delta checks. The device state checksum is SHA-384. |
+| Signatures (pure) | ML-DSA-87 alone (category 5, `sign-keygen --pure-ml-dsa-87`) | The CNSA 2.0 form: no Ed25519 part. Hedged signing, same context strings. |
+| Hashes | SHA-384 (default) or SHA-512; SHA-256 for older devices | Chosen per pack (`pack --hash`) and per trust root (`hash` line). Used for manifest entries, the Merkle tree (RFC 6962), key ids and delta checks. The device state checksum, and the device-binding and slot-record MACs (HMAC-SHA-384), are SHA-384. |
 | Randomness | Operating system (`getrandom`) | Keys, salts, IVs, ML-DSA hedging. |
 
 Decryption failures all report one error, "wrong passphrase or damaged pack", so a caller learns nothing about which part failed.
@@ -86,7 +87,7 @@ Decryption failures all report one error, "wrong passphrase or damaged pack", so
 
 A large quantum computer would break Ed25519 with Shor's algorithm, but not ML-DSA. ML-DSA, on the other hand, is young. A hybrid signature needs both to verify, so forging an update requires breaking both algorithms.
 
-A device with a hybrid verify key refuses Ed25519-only packs, manifests and roots. A device with an Ed25519 key checks only the Ed25519 half of a hybrid signature. This lets a fleet move to hybrid keys one device at a time, after the build server has. Trust roots accept hybrid keys only.
+A device with a hybrid verify key refuses Ed25519-only packs, manifests and roots. A device with an Ed25519 key checks only the Ed25519 half of a hybrid signature. This lets a fleet move to hybrid keys one device at a time, after the build server has. Trust roots accept post-quantum keys only: hybrid, or pure ML-DSA-87.
 
 ### Choosing the ML-DSA level
 
@@ -104,19 +105,19 @@ A key accepts only signatures of its own level. An ML-DSA-87 device refuses ML-D
 
 | Suite | Collision strength | Used by |
 | --- | --- | --- |
-| `sha256` (default) | 128 bits (NIST category 2) | Every earlier file; the smallest manifests and proofs. |
-| `sha384` | 192 bits (category 4) | The hash CNSA 2.0 specifies. |
+| `sha256` | 128 bits (NIST category 2) | Older devices and files; read only with `--min-hash sha256`. |
+| `sha384` (default) | 192 bits (category 4) | The hash CNSA 2.0 specifies. |
 | `sha512` | 256 bits (category 5) | Level 5 for every primitive. |
 
 A pack's suite is chosen with `pack --hash`. Manifests and Merkle proofs take the suite of the packs they list, and a manifest can't mix suites. A trust root's suite (`hash` line) is the weakest a device accepts for anything verified under it, and a later root can keep or raise it, never lower it. A device can also require a suite with `unpack --min-hash`. A larger hash costs 16 or 32 bytes per manifest entry, per Merkle sibling and per key id, and nothing else.
 
 ### CNSA 2.0 and NIST security level 5
 
-strokepack implements the CNSA 2.0 algorithms its functions use: ML-DSA-87 for signatures (`sign-keygen --ml-dsa-87`), SHA-384 or SHA-512 for hashing (`--hash`), and AES-256 for encryption. It does no key establishment, so ML-KEM-1024 does not apply. For software and firmware signing, CNSA 2.0 also lists the stateful hash-based schemes LMS and XMSS, which strokepack does not offer.
+strokepack implements the CNSA 2.0 algorithms its functions use: ML-DSA-87 for signatures (`sign-keygen --pure-ml-dsa-87` for ML-DSA-87 alone, as CNSA 2.0 specifies; `--ml-dsa-87` pairs it with Ed25519), SHA-384 or SHA-512 for hashing (`--hash`), and AES-256 for encryption. It does no key establishment, so ML-KEM-1024 does not apply. For software and firmware signing, CNSA 2.0 also lists the stateful hash-based schemes LMS and XMSS, which strokepack does not offer.
 
 strokepack is **CNSA 2.0 ready**: to meet CNSA 2.0 requirements, run these algorithms in FIPS 140-3 validated modules. strokepack's own libraries (the RustCrypto crates and `ed25519-dalek`) are not validated, and strokepack has had no independent audit. Certification is a property of a deployment, not of the source code.
 
-With `sign-keygen --ml-dsa-87`, `pack --hash sha512` and a trust root with `hash sha512`, every security property rests on a **NIST security level 5** primitive: ML-DSA-87 for signatures (a hybrid signature can be forged only by breaking ML-DSA-87 as well as Ed25519), AES-256 for encryption and SHA-512 for hashes. A key-file key is 256 random bits. A passphrase pack is only as strong as its passphrase, whatever the suite: PBKDF2 slows guessing but adds no entropy. The SFI cipher suite `aes-256-ctr-sha512` gives the same level for sealed indexes.
+With `sign-keygen --pure-ml-dsa-87` (or `--ml-dsa-87`), `pack --hash sha512` and a trust root with `hash sha512`, the signatures, encryption and pack, manifest and root hashes rest on **NIST security level 5** primitives: ML-DSA-87 for signatures (a hybrid signature can be forged only by breaking ML-DSA-87 as well as Ed25519), AES-256 for encryption and SHA-512 for hashes. The device state file and the slot record use SHA-384 (HMAC-SHA-384 with device binding), at level 4. A key-file key is 256 random bits. A passphrase pack is only as strong as its passphrase, whatever the suite: PBKDF2 slows guessing but adds no entropy. The SFI cipher suite `aes-256-ctr-sha512` gives the same level for sealed indexes.
 
 ### Review status of the ML-DSA implementation
 
@@ -157,7 +158,7 @@ See [trust-roots.md](trust-roots.md) for the full rules.
 
 ## Formal verification: scope and limits
 
-Parts of strokepack are modelled and proved in Lean 4 (`formal/Formal/`). See [proofs.md](proofs.md) and section 5 of [thesis.md](thesis.md).
+Parts of strokepack are modelled and proved in Lean 4 (`formal/Formal/`). See [proofs.md](proofs.md).
 
 Proved, on the model:
 
@@ -166,7 +167,11 @@ Proved, on the model:
 - A pack is accepted only under its listed name, hash and release.
 - Accepted manifest versions never go down; a time floor never revives an expired manifest.
 - Merkle proofs are complete and sound (given collision-free hashing).
+- A delta rebuilds the target it was made for; an accepted delta output has the recorded hash and declared length, uses only lines inside the base, and (given collision-free hashing) is the target its header names, from that base only.
+- A device that catches up after time offline: over any sequence of root chains and manifests, a refused step changes nothing, versions and the time floor never go down, an expired root stops updates while the chain itself ignores expiry, and after catching up every older or meanwhile-expired manifest is refused.
 - A holder of fewer than the threshold of root keys cannot move a device to a new root through any chain; the trusted version never goes down; manifests are accepted only from a role that covers the name; root keys and keys in no role never sign.
+- A/B slots: the release floor never goes down; nothing below the floor is installed; an install never touches the committed slot; only a started trial is committed; with a counter, older copies of the slot record stay refused.
+- Signature schemes: the flag encodings are canonical, and a post-quantum key accepts only its own scheme (no downgrade).
 
 Not proved:
 

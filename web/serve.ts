@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { Logger } from "../src/infra/logger.ts";
 
 /** Local preview of web/dist. Serves a fixed allowlist only, on loopback. */
 const dist = join(import.meta.dir, "dist");
@@ -8,7 +9,13 @@ const FILES: Readonly<Record<string, string>> = {
 	"/app.js": "app.js",
 	"/styles.css": "styles.css",
 };
-const port = Number(process.env.PORT ?? 5173);
+const logger = new Logger("web.serve");
+const portText = process.env.PORT ?? "5173";
+const port = Number(portText);
+if (!/^[0-9]{1,5}$/.test(portText) || port < 1 || port > 65535) {
+	logger.error("PORT must be a whole number from 1 to 65535");
+	process.exit(2);
+}
 
 const server = Bun.serve({
 	hostname: "127.0.0.1",
@@ -30,12 +37,4 @@ const server = Bun.serve({
 	},
 });
 
-console.log(
-	JSON.stringify({
-		time: new Date().toISOString(),
-		level: "info",
-		module: "web/serve",
-		msg: "preview running",
-		url: server.url.href,
-	}),
-);
+logger.info("preview running", { url: server.url.href });

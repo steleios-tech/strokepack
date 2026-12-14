@@ -274,6 +274,15 @@ pub fn verify_proof(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// These tests build SHA-256 files (byte layouts written before SHA-384
+    /// became the base), so they accept SHA-256 explicitly.
+    fn legacy() -> Policy {
+        Policy {
+            min_suite: HashSuite::Sha256,
+            ..Policy::default()
+        }
+    }
     use crate::manifest::MIN_PLAUSIBLE_UNIX;
     use crate::signing::HYBRID_SIG_BYTES;
 
@@ -325,7 +334,7 @@ mod tests {
     }
 
     fn check(bytes: &[u8], v: &VerifyKey) -> Result<Verified, PackError> {
-        verify_proof(bytes, v, Policy::default(), &Fixed(NOW))
+        verify_proof(bytes, v, legacy(), &Fixed(NOW))
     }
 
     #[test]
@@ -470,13 +479,13 @@ mod tests {
     fn expiry_lifetime_and_version_apply() {
         let (k, v) = keys(Scheme::Hybrid);
         let (_, p) = build_proofs(&manifest(2), &k).unwrap();
-        let at = |t| verify_proof(&p[0].1, &v, Policy::default(), &Fixed(t));
+        let at = |t| verify_proof(&p[0].1, &v, legacy(), &Fixed(t));
         assert!(at(NOW).is_ok());
         assert!(matches!(at(NOW + 3600), Err(PackError::Expired(_))));
         assert!(matches!(at(0), Err(PackError::Expired(_))));
         let policy = Policy {
             min_version: 6,
-            ..Policy::default()
+            ..legacy()
         };
         let old = verify_proof(&p[0].1, &v, policy, &Fixed(NOW));
         assert!(matches!(old, Err(PackError::Rollback(_))));
@@ -596,5 +605,26 @@ mod tests {
                 assert!(check(&both, &v).is_err(), "{made:?} both as {to}");
             }
         }
+    }
+
+    #[test]
+    fn pure_ml_dsa_87_roots_round_trip_and_stay_apart() {
+        let (kp, vp) = keys(Scheme::MlDsa87);
+        let (k87, v87) = keys(Scheme::Hybrid87);
+        let m = manifest(5);
+        let (_, pp) = build_proofs(&m, &kp).unwrap();
+        let (_, p87) = build_proofs(&m, &k87).unwrap();
+        for (i, (_, bytes)) in pp.iter().enumerate() {
+            let got = check(bytes, &vp).unwrap();
+            assert_eq!(got.scheme, Scheme::MlDsa87);
+            assert_eq!(got.manifest.entries, vec![m.entries[i].clone()]);
+            assert!(bytes.len() <= MAX_PROOF_BYTES);
+        }
+        assert_eq!(pp[0].1[4 + 4], 2, "root flags: ML-DSA-87 alone");
+        assert!(check(&pp[0].1, &v87).is_err());
+        assert!(check(&p87[0].1, &vp).is_err());
+        let mut set = pp[0].1.clone();
+        set[4 + 4] = 3;
+        assert!(check(&set, &vp).is_err() && check(&set, &v87).is_err());
     }
 }

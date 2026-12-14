@@ -9,16 +9,38 @@
 //!   strokepack convert <in.spk> <out.spk> [--packed] [--force]
 //!                                       (text <-> packed strokes; no key needed)
 //!   strokepack keygen <key-file>        (new random key; never overwrites)
-//!   strokepack sign-keygen <private> <public> [--classic | --ml-dsa-87]
+//!   strokepack sign-keygen <private> <public>
+//!                     [--classic | --ml-dsa-87 | --pure-ml-dsa-87]
 //!                                       (signing keys: hybrid Ed25519 +
 //!                                       ML-DSA-65; --ml-dsa-87 = hybrid with
-//!                                       ML-DSA-87; --classic = Ed25519 only)
+//!                                       ML-DSA-87; --pure-ml-dsa-87 =
+//!                                       ML-DSA-87 alone (CNSA 2.0);
+//!                                       --classic = Ed25519 only)
 //!   strokepack manifest <out.spm> <name>=<pack.spk>... --manifest-version <n>
 //!                       --expires-in <seconds> [--packed] [--force]
 //!                                       (one signature for a batch of packs)
 //!   strokepack unpack <in.spk> <out|-> --manifest <m.spm> --name <name>
 //!                     --state <device.state> [--start-time <unix|YYYY-MM-DD>]
 //!                     [--min-manifest-version <n>] [--min-release <n>]
+//!   strokepack slot-install <in.spk> --slots <dir> --manifest <m.spm> --name <name>
+//!                     --state <device.state> (--trust <root> | --verify-key <k>)
+//!                     --key-file <k> [--attempts 1-10]
+//!   strokepack slot-start <out|-> --slots <dir> --key-file <k> [--force]
+//!   strokepack slot-commit | slot-abort | slot-status | slot-verify --slots <dir> --key-file <k>
+//!                                       (A/B install: see `slots`)
+//!   strokepack seal (--device-key <k> | --device-key-helper <h> [--device-key <old k>])
+//!                   [--state <device.state>] [--slots <dir> --key-file <k>]
+//!                   [--counter <file> | --counter-helper <program>] [--profile <p>]
+//!                                       (binds a device's state to it once: see `binding`)
+//!
+//! Device binding (unpack --manifest, slot-*, seal; see `binding`):
+//! --device-key <file> or STROKEPACK_DEVICE_KEY seals the state file and the
+//! slot record to this one device (--device-key-helper <absolute path>: with
+//! a key kept in hardware, which strokepack never holds); --counter <file> or --counter-helper
+//! <absolute path> (TPM, RPMB, secure element) refuses older copies of them.
+//! --profile hardware|keyfile|dev (or STROKEPACK_PROFILE; the stricter wins)
+//! refuses weaker combinations; seal records it in the device's files, so a
+//! later run must meet it too (see `profile`).
 //!
 //! The device state file (see `device`) holds the last manifest version the
 //! device accepted and a time floor; it is required, so a device can't
@@ -26,11 +48,12 @@
 //! reliable clock: the device's time is the latest of its clock, the start
 //! time and the stored floor.
 //!
-//! --hash picks the pack's hash suite (see `hash`): SHA-256 (the default),
-//! SHA-384 or SHA-512, used for its passphrase key (PBKDF2-HMAC) and delta
-//! checks, and by any manifest that lists it. --min-hash makes unpack
-//! refuse packs, manifests and proofs of a weaker suite; a trust root's own
-//! suite (`hash` line in its spec) is a minimum too.
+//! --hash picks the pack's hash suite (see `hash`): SHA-384 (the default),
+//! SHA-512, or SHA-256 for old devices, used for its passphrase key
+//! (PBKDF2-HMAC) and delta checks, and by any manifest that lists it.
+//! --min-hash sets the weakest suite unpack accepts (default SHA-384; give
+//! sha256 to read old files); a trust root's own suite (`hash` line in its
+//! spec) is a minimum too.
 //!
 //! A manifest (see `manifest`) lists the hash and release of each pack in
 //! a batch and is signed once; packs it covers need no signature of their
@@ -54,6 +77,7 @@
 //! Each pack records which kind it needs, so both kinds can be mixed (e.g. a
 //! passphrase-made base with a key-file delta).
 
+mod binding;
 mod cipher;
 mod compress;
 mod delta;
@@ -69,7 +93,9 @@ mod nist_kat;
 mod null_inputs;
 mod pack;
 mod packed;
+mod profile;
 mod signing;
+mod slots;
 mod strokes;
 mod trust;
 
@@ -85,7 +111,7 @@ use packed::{PackedStrokes, is_packed, packed_len};
 use signing::{MAX_SIGN_KEY_FILE_BYTES, Scheme, SignKey, VerifyKey};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use strokes::{ByteStrokes, StrokeCodec, StrokeDecoder};
 
@@ -112,6 +138,8 @@ struct Args {
     classic: bool,
     /// sign-keygen only: hybrid keys with ML-DSA-87 instead of ML-DSA-65.
     ml_dsa_87: bool,
+    /// sign-keygen only: ML-DSA-87 keys with no Ed25519 part (CNSA 2.0).
+    pure_ml_dsa_87: bool,
     /// pack, bench, convert, manifest: write packed strokes (5 per byte).
     packed: bool,
     /// unpack: the manifest that covers the pack, and the pack's name in it.
@@ -135,6 +163,19 @@ struct Args {
     hash: Option<HashSuite>,
     /// unpack: refuse packs, manifests and proofs of a weaker suite.
     min_hash: Option<HashSuite>,
+    /// slot-*: the A/B slots directory (see `slots`).
+    slots: Option<String>,
+    /// slot-install: how many starts the trial gets (0 = the default).
+    attempts: u8,
+    /// unpack --manifest, slot-*, seal: this device's own key (see `binding`).
+    device_key: Option<String>,
+    /// A device key kept in hardware: the helper program that uses it.
+    device_key_helper: Option<String>,
+    /// A monotonic counter file, or a helper program for a hardware one.
+    counter: Option<String>,
+    counter_helper: Option<String>,
+    /// The binding profile this run declares (see `profile`).
+    profile: Option<profile::Profile>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -156,6 +197,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         min_release: 0,
         classic: false,
         ml_dsa_87: false,
+        pure_ml_dsa_87: false,
         packed: false,
         manifest: None,
         name: None,
@@ -168,6 +210,13 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         trust: None,
         hash: None,
         min_hash: None,
+        slots: None,
+        attempts: 0,
+        device_key: None,
+        device_key_helper: None,
+        counter: None,
+        counter_helper: None,
+        profile: None,
     };
     // No empty argument: an empty path or value is a mistake (an unset
     // variable in a script), never a request for the current directory.
@@ -183,6 +232,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--force" => args.force = true,
             "--classic" => args.classic = true,
             "--ml-dsa-87" => args.ml_dsa_87 = true,
+            "--pure-ml-dsa-87" => args.pure_ml_dsa_87 = true,
             "--packed" => args.packed = true,
             "--merkle" => args.merkle = true,
             "--base" => match argv.next() {
@@ -231,6 +281,42 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                     return Err(format!("{a} given twice"));
                 }
             }
+            "--slots" => match argv.next() {
+                Some(p) if !p.starts_with('-') && args.slots.is_none() => args.slots = Some(p),
+                _ => return Err("--slots needs one path to the slots directory".into()),
+            },
+            "--attempts" => {
+                let n = argv
+                    .next()
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .filter(|n| (1..=slots::MAX_ATTEMPTS).contains(n))
+                    .ok_or_else(|| {
+                        format!(
+                            "--attempts needs a whole number from 1 to {}",
+                            slots::MAX_ATTEMPTS
+                        )
+                    })?;
+                if args.attempts != 0 {
+                    return Err("--attempts given twice".into());
+                }
+                args.attempts = n;
+            }
+            "--device-key" | "--device-key-helper" | "--counter" | "--counter-helper" => {
+                let slot = match a.as_str() {
+                    "--device-key" => &mut args.device_key,
+                    "--device-key-helper" => &mut args.device_key_helper,
+                    "--counter" => &mut args.counter,
+                    _ => &mut args.counter_helper,
+                };
+                match argv.next() {
+                    Some(p) if !p.starts_with('-') && slot.is_none() => *slot = Some(p),
+                    _ => return Err(format!("{a} needs one path, given once")),
+                }
+            }
+            "--profile" => match argv.next().as_deref().map(profile::Profile::parse) {
+                Some(Some(p)) if args.profile.is_none() => args.profile = Some(p),
+                _ => return Err("--profile needs hardware, keyfile or dev, given once".into()),
+            },
             "--state" => match argv.next() {
                 Some(p) if !p.starts_with('-') && args.state.is_none() => args.state = Some(p),
                 _ => return Err("--state needs one path to the device state file".into()),
@@ -263,7 +349,8 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     let need = match args.command.as_str() {
         "pack" | "unpack" | "sign-keygen" | "convert" | "root" | "root-sign" => 2,
         "trust" => 0, // checked below
-        "bench" | "keygen" => 1,
+        "bench" | "keygen" | "slot-install" | "slot-start" => 1,
+        "slot-commit" | "slot-abort" | "slot-status" | "slot-verify" | "seal" => 0,
         "manifest" => 0, // checked below
         "" => return Err("missing command".into()),
         c => return Err(format!("unknown command {c}")),
@@ -282,24 +369,36 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     if (args.manifest_version > 0 || args.expires_in > 0) && args.command != "manifest" {
         return Err("--manifest-version and --expires-in work with manifest only".into());
     }
+    let installs = args.command == "slot-install";
+    let verifies = args.command == "unpack" || installs;
     if (args.manifest.is_some() || args.name.is_some() || args.min_manifest_version > 0)
-        && args.command != "unpack"
+        && !verifies
     {
-        return Err("--manifest, --name and --min-manifest-version work with unpack only".into());
+        return Err(
+            "--manifest, --name and --min-manifest-version work with unpack and slot-install only"
+                .into(),
+        );
     }
-    if args.command == "unpack" && args.manifest.is_some() != args.name.is_some() {
+    if installs && args.manifest.is_none() {
+        return Err(
+            "slot-install needs --manifest and --name: only a signed, listed pack is installed"
+                .into(),
+        );
+    }
+    if verifies && args.manifest.is_some() != args.name.is_some() {
         return Err("--manifest and --name go together".into());
     }
-    if args.command == "unpack" && args.manifest.is_some() && args.state.is_none() {
+    if verifies && args.manifest.is_some() && args.state.is_none() {
         return Err(
             "--manifest needs --state <file>: the device must remember the last manifest version"
                 .into(),
         );
     }
-    if (args.state.is_some() || args.start_time.is_some())
-        && !(args.command == "unpack" && args.manifest.is_some())
-    {
-        return Err("--state and --start-time work with unpack --manifest only".into());
+    if args.start_time.is_some() && !(verifies && args.manifest.is_some()) {
+        return Err("--start-time works with unpack --manifest and slot-install only".into());
+    }
+    if args.state.is_some() && !(verifies && args.manifest.is_some()) && args.command != "seal" {
+        return Err("--state works with unpack --manifest, slot-install and seal only".into());
     }
     if matches!(args.command.as_str(), "root" | "root-sign" | "trust")
         && (args.encrypt
@@ -309,6 +408,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             || args.release > 0
             || args.classic
             || args.ml_dsa_87
+            || args.pure_ml_dsa_87
             || args.merkle)
     {
         return Err(format!(
@@ -319,8 +419,8 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     if args.command == "trust" && (args.packed || args.force) {
         return Err("trust takes only root files (it always updates the trusted root)".into());
     }
-    if args.trust.is_some() && !(args.command == "unpack" && args.manifest.is_some()) {
-        return Err("--trust works with unpack --manifest only".into());
+    if args.trust.is_some() && !(verifies && args.manifest.is_some()) {
+        return Err("--trust works with unpack --manifest and slot-install only".into());
     }
     if args.trust.is_some() && args.verify_key.is_some() {
         return Err("give --trust or --verify-key, not both".into());
@@ -342,16 +442,16 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--release needs pack --encrypt (only encrypted headers are tamper-proof)".into(),
         );
     }
-    if args.min_release > 0 && args.command != "unpack" {
-        return Err("--min-release works with unpack only".into());
+    if args.min_release > 0 && !verifies {
+        return Err("--min-release works with unpack and slot-install only".into());
     }
     if args.sign_key.is_some()
         && !matches!(args.command.as_str(), "pack" | "manifest" | "root-sign")
     {
         return Err("--sign-key works with pack, manifest and root-sign only".into());
     }
-    if args.verify_key.is_some() && args.command != "unpack" {
-        return Err("--verify-key works with unpack only".into());
+    if args.verify_key.is_some() && !verifies {
+        return Err("--verify-key works with unpack and slot-install only".into());
     }
     if args.command == "sign-keygen"
         && (args.force || args.key_file.is_some() || args.encrypt || args.base.is_some())
@@ -382,8 +482,16 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     if args.ml_dsa_87 && args.command != "sign-keygen" {
         return Err("--ml-dsa-87 works with sign-keygen only".into());
     }
-    if args.classic && args.ml_dsa_87 {
-        return Err("choose one of --classic and --ml-dsa-87".into());
+    if args.pure_ml_dsa_87 && args.command != "sign-keygen" {
+        return Err("--pure-ml-dsa-87 works with sign-keygen only".into());
+    }
+    if [args.classic, args.ml_dsa_87, args.pure_ml_dsa_87]
+        .iter()
+        .filter(|&&f| f)
+        .count()
+        > 1
+    {
+        return Err("choose one of --classic, --ml-dsa-87 and --pure-ml-dsa-87".into());
     }
     if args.hash.is_some() && args.command != "pack" {
         return Err(
@@ -392,13 +500,147 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                 .into(),
         );
     }
-    if args.min_hash.is_some() && args.command != "unpack" {
-        return Err("--min-hash works with unpack only".into());
+    if args.min_hash.is_some() && !verifies {
+        return Err("--min-hash works with unpack and slot-install only".into());
     }
+    check_slot_args(&args)?;
+    check_binding_args(&args)?;
     if args.command == "keygen" && (args.force || args.key_file.is_some() || args.encrypt) {
         return Err("keygen takes only the new key file's path (it never overwrites)".into());
     }
     Ok(args)
+}
+
+/// slot-*: every slot command needs --slots, and takes nothing that would
+/// make or change a pack. Only slot-install takes --attempts; only
+/// slot-start writes an output (so only it takes --force).
+fn check_slot_args(args: &Args) -> Result<(), String> {
+    let slot_command = args.command.starts_with("slot-");
+    if !slot_command {
+        if args.attempts != 0 {
+            return Err("--attempts works with slot-install only".into());
+        }
+        if args.slots.is_some() && args.command != "seal" {
+            return Err("--slots works with the slot-* commands and seal only".into());
+        }
+        return Ok(());
+    }
+    if args.slots.is_none() {
+        return Err(format!("{} needs --slots <dir>", args.command));
+    }
+    if args.attempts != 0 && args.command != "slot-install" {
+        return Err("--attempts works with slot-install only".into());
+    }
+    if args.force && args.command != "slot-start" {
+        return Err("--force works with slot-start only (for its output)".into());
+    }
+    if args.encrypt
+        || !args.compress
+        || args.base.is_some()
+        || args.release > 0
+        || args.packed
+        || args.classic
+        || args.ml_dsa_87
+        || args.pure_ml_dsa_87
+        || args.merkle
+        || args.sign_key.is_some()
+        || args.hash.is_some()
+    {
+        return Err(format!(
+            "{} takes no pack-making, delta or signing-key options",
+            args.command
+        ));
+    }
+    Ok(())
+}
+
+/// Device binding (see `binding`): the options work where the device state
+/// or slot record is read; a counter goes with a device key (checked at run
+/// time, since the key may come from STROKEPACK_DEVICE_KEY); seal takes only
+/// the binding options and the files it converts.
+fn check_binding_args(args: &Args) -> Result<(), String> {
+    let binds = (args.command == "unpack" && args.manifest.is_some())
+        || args.command.starts_with("slot-")
+        || args.command == "seal";
+    if (args.device_key.is_some()
+        || args.device_key_helper.is_some()
+        || args.counter.is_some()
+        || args.counter_helper.is_some()
+        || args.profile.is_some())
+        && !binds
+    {
+        return Err(
+            "--device-key, --device-key-helper, --counter, --counter-helper and --profile work with unpack --manifest, the slot-* commands and seal only"
+                .into(),
+        );
+    }
+    // What a declared profile needs is checked at run time too (the key may
+    // come from STROKEPACK_DEVICE_KEY, the profile from STROKEPACK_PROFILE);
+    // here, the combinations no environment can fix.
+    if let Some(p) = args.profile
+        && p > profile::Profile::Dev
+    {
+        if args.counter.is_some() {
+            return Err(format!(
+                "--profile {p} refuses --counter (a counter file is for development): use --counter-helper"
+            ));
+        }
+        if args.counter_helper.is_none() {
+            return Err(format!("--profile {p} needs {}", p.needs()));
+        }
+        if p == profile::Profile::Hardware && args.device_key_helper.is_none() {
+            return Err(format!("--profile {p} needs {}", p.needs()));
+        }
+    }
+    if args.counter.is_some() && args.counter_helper.is_some() {
+        return Err("give --counter or --counter-helper, not both".into());
+    }
+    for (opt, path) in [
+        ("--counter-helper", &args.counter_helper),
+        ("--device-key-helper", &args.device_key_helper),
+    ] {
+        if let Some(h) = path
+            && !Path::new(h).is_absolute()
+        {
+            return Err(format!("{opt} needs an absolute path (no PATH search)"));
+        }
+    }
+    // Both kinds of device key: only seal, moving a device from its key
+    // file (the old secret) to the hardware key.
+    if args.device_key.is_some() && args.device_key_helper.is_some() && args.command != "seal" {
+        return Err(
+            "give --device-key or --device-key-helper, not both (seal takes both to move a device to hardware)"
+                .into(),
+        );
+    }
+    if args.command == "seal" {
+        if args.state.is_none() && args.slots.is_none() {
+            return Err("seal needs --state <file>, --slots <dir>, or both".into());
+        }
+        if args.force
+            || args.encrypt
+            || !args.compress
+            || args.base.is_some()
+            || args.release > 0
+            || args.min_release > 0
+            || args.packed
+            || args.classic
+            || args.ml_dsa_87
+            || args.pure_ml_dsa_87
+            || args.merkle
+            || args.sign_key.is_some()
+            || args.verify_key.is_some()
+            || args.trust.is_some()
+            || args.hash.is_some()
+            || args.min_hash.is_some()
+        {
+            return Err(
+                "seal takes only --device-key, --state, --slots, --key-file, a counter and --profile"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// manifest <out> <name>=<pack>...: one to MAX_ENTRIES packs, a version, a
@@ -435,6 +677,7 @@ fn check_manifest_args(args: &Args) -> Result<(), String> {
         || args.release > 0
         || args.classic
         || args.ml_dsa_87
+        || args.pure_ml_dsa_87
     {
         return Err(
             "manifest takes only pack names, versions, expiry, --packed and --force".into(),
@@ -517,7 +760,8 @@ fn decode_stroke_file_max(path: &str, max_bytes: usize) -> Result<Vec<u8>, PackE
     decoder.finish()
 }
 
-/// Writes via a temp file + rename, so a crash never leaves half a file, and
+/// Writes via a temp file, flushed, then renamed, so a crash never leaves half
+/// a file, and
 /// refuses to replace an existing file unless --force.
 fn write_atomic(path: &str, data: &[u8], force: bool) -> Result<(), PackError> {
     if path == "-" {
@@ -531,13 +775,7 @@ fn write_atomic(path: &str, data: &[u8], force: bool) -> Result<(), PackError> {
             format!("{path} exists (use --force to replace it)"),
         )));
     }
-    let mut tmp = PathBuf::from(target);
-    tmp.set_extension(format!("tmp{}", std::process::id()));
-    fs::write(&tmp, data)?;
-    fs::rename(&tmp, target).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })?;
-    Ok(())
+    slots::write_durable(target, data)
 }
 
 fn ms(d: std::time::Duration) -> f64 {
@@ -739,7 +977,7 @@ fn run(args: &Args) -> Result<(), PackError> {
         args.command.as_str(),
         key_path(&args.verify_key, VERIFY_KEY_ENV),
     ) {
-        ("unpack", Some(p)) => Some(VerifyKey::from_key_file(&load_key_text(
+        ("unpack" | "slot-install", Some(p)) => Some(VerifyKey::from_key_file(&load_key_text(
             &p,
             "verify key file",
         )?)?),
@@ -759,7 +997,16 @@ fn run(args: &Args) -> Result<(), PackError> {
         signer: signer.as_ref(),
         verifier: verifier.as_ref(),
         suite: args.hash.unwrap_or_default(),
-        min_suite: args.min_hash.unwrap_or_default(),
+        // `pack --base` reads the base at the output's own suite at most: an
+        // operator who asks for `--hash sha256` (older devices) may build on a
+        // SHA-256 base, while the default output still refuses a weaker base.
+        min_suite: args.min_hash.unwrap_or_else(|| {
+            let floor = HashSuite::default();
+            match (args.command.as_str(), args.hash) {
+                ("pack", Some(out)) => out.min(floor),
+                _ => floor,
+            }
+        }),
     };
     let opts = Options {
         compress: args.compress,
@@ -771,6 +1018,8 @@ fn run(args: &Args) -> Result<(), PackError> {
             Scheme::Ed25519
         } else if args.ml_dsa_87 {
             Scheme::Hybrid87
+        } else if args.pure_ml_dsa_87 {
+            Scheme::MlDsa87
         } else {
             Scheme::Hybrid
         };
@@ -831,22 +1080,23 @@ fn run(args: &Args) -> Result<(), PackError> {
         _ => {}
     }
     let mut secrets = Secrets::from_args(args)?;
+    let (binding, previous) = binding_for(args, secrets.key.as_ref())?;
+    if args.command == "seal" {
+        return seal(args, &secrets, &binding, previous.as_ref());
+    }
+    if args.command.starts_with("slot-") {
+        return run_slot(args, &packer, verifier.as_ref(), &mut secrets, &binding);
+    }
     if let Some(manifest_path) = &args.manifest {
-        let anchor = match (&args.trust, verifier.as_ref()) {
-            (Some(_), Some(_)) => {
-                return Err(PackError::Signature(format!(
-                    "give --trust or a verify key ({VERIFY_KEY_ENV}), not both"
-                )));
-            }
-            (Some(path), None) => Anchor::Root(load_root(path)?),
-            (None, Some(v)) => Anchor::Key(v),
-            (None, None) => {
-                return Err(PackError::Signature(format!(
-                    "--manifest needs a trusted root (--trust) or a verify key: --verify-key or {VERIFY_KEY_ENV}"
-                )));
-            }
-        };
-        return unpack_with_manifest(args, &packer, &anchor, manifest_path, &mut secrets);
+        let anchor = anchor_for(args, verifier.as_ref())?;
+        return unpack_with_manifest(
+            args,
+            &packer,
+            &anchor,
+            manifest_path,
+            &mut secrets,
+            &binding,
+        );
     }
     match args.command.as_str() {
         "pack" => {
@@ -1011,6 +1261,31 @@ fn write_merkle(args: &Args, signer: &SignKey, m: &manifest::Manifest) -> Result
     Ok(())
 }
 
+/// A pack that passed every manifest check and decrypted, not yet written
+/// anywhere. The caller saves `new_state` before it installs the data.
+struct Accepted {
+    /// The pack exactly as received (decoded from strokes, still encrypted).
+    bytes: Vec<u8>,
+    data: Vec<u8>,
+    release: u64,
+    manifest_version: u64,
+    new_state: device::DeviceState,
+    /// The generation of the state file as loaded (sealed files only).
+    state_generation: u64,
+    /// Log fields describing the checks (never a key or the data).
+    fields: String,
+}
+
+/// What a caller of `verify_manifest_pack` will do with the pack.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// unpack --manifest: write the data out.
+    Unpack,
+    /// slot-install: keep the encrypted pack in a slot. Only a full pack
+    /// sealed with the device key file can be re-checked at every start.
+    Slot,
+}
+
 /// unpack --manifest: the manifest is checked first (signature, structure,
 /// expiry, version), then the pack must be listed, byte for byte, under
 /// --name. A pack that also carries its own signature must pass the verify
@@ -1021,11 +1296,42 @@ fn unpack_with_manifest(
     anchor: &Anchor,
     manifest_path: &str,
     secrets: &mut Secrets,
+    binding: &binding::Binding,
 ) -> Result<(), PackError> {
+    let state_path = Path::new(args.state.as_deref().expect("checked in parse_args"));
+    let a = verify_manifest_pack(
+        args,
+        packer,
+        anchor,
+        manifest_path,
+        secrets,
+        binding,
+        Use::Unpack,
+    )?;
+    // Remember the version before installing: if writing the output fails,
+    // the same manifest is still accepted next time (equal versions pass),
+    // but an older one never is again.
+    binding.save_state(state_path, a.new_state, a.state_generation)?;
+    write_atomic(&args.paths[1], &a.data, args.force)?;
+    log::info(&format!("\"msg\":\"unpacked\",{}", a.fields));
+    Ok(())
+}
+
+/// The checks shared by unpack --manifest and slot-install. Changes nothing
+/// on disk.
+fn verify_manifest_pack(
+    args: &Args,
+    packer: &Packer,
+    anchor: &Anchor,
+    manifest_path: &str,
+    secrets: &mut Secrets,
+    binding: &binding::Binding,
+    using: Use,
+) -> Result<Accepted, PackError> {
     let name = args.name.as_deref().expect("checked in parse_args");
     let state_path = Path::new(args.state.as_deref().expect("checked in parse_args"));
     let start = std::time::Instant::now();
-    let state = device::DeviceState::load(state_path)?;
+    let (state, state_generation) = binding.load_state(state_path)?;
     let clock = device::FloorClock {
         clock: &manifest::SystemClock,
         floor: device::floor_of(state, args.start_time),
@@ -1091,6 +1397,18 @@ fn unpack_with_manifest(
     let entry = verified.authorize(name, &bytes, args.min_release)?;
     let manifest_time = start.elapsed();
     let release = entry.release;
+    if using == Use::Slot {
+        if Packer::is_delta(&bytes) {
+            return Err(PackError::WrongBase(
+                "a slot holds a full pack, not a delta".into(),
+            ));
+        }
+        if Packer::needs(&bytes) != Needs::KeyFile {
+            return Err(PackError::Passphrase(
+                "slot-install needs a pack encrypted with the device key file".into(),
+            ));
+        }
+    }
     let pack_signed = Packer::is_signed(&bytes);
     let covered = Packer {
         verifier: if pack_signed { Some(verifier) } else { None },
@@ -1100,14 +1418,9 @@ fn unpack_with_manifest(
     let secret = secrets.for_pack(&bytes)?;
     let (data, mut t) = covered.unpack_bytes_with_base(&bytes, None, secret)?;
     t.verify += manifest_time;
-    // Remember the version before installing: if writing the output fails,
-    // the same manifest is still accepted next time (equal versions pass),
-    // but an older one never is again.
     let new_state = state.after_accepting(verified.manifest.version, now);
-    new_state.save(state_path)?;
-    write_atomic(&args.paths[1], &data, args.force)?;
-    log::info(&format!(
-        "\"msg\":\"unpacked\",\"hash\":\"{}\",\"out_bytes\":{},\"release\":{},\"signature\":\"verified\",\"signature_scheme\":\"{}\",\"verify_key_scheme\":\"{}\",\"authenticated_by\":\"manifest\",\"manifest_form\":\"{}\",\"name\":{},\"manifest_version\":{},\"manifest_expires\":{},\"state_manifest_version\":{},\"time_floor\":{},\"pack_signed\":{},{}{}",
+    let fields = format!(
+        "\"hash\":\"{}\",\"out_bytes\":{},\"release\":{},\"signature\":\"verified\",\"signature_scheme\":\"{}\",\"verify_key_scheme\":\"{}\",\"authenticated_by\":\"manifest\",\"manifest_form\":\"{}\",\"name\":{},\"manifest_version\":{},\"manifest_expires\":{},\"state_manifest_version\":{},\"time_floor\":{},\"pack_signed\":{},\"binding\":\"{}\",\"profile\":\"{}\",{}{}",
         verified.manifest.suite().name(),
         data.len(),
         release,
@@ -1120,6 +1433,8 @@ fn unpack_with_manifest(
         new_state.manifest_version,
         new_state.time_floor,
         pack_signed,
+        binding.mode(),
+        binding.profile(),
         match (anchor, role) {
             (Anchor::Root(root), Some(role)) => format!(
                 "\"trust_root_version\":{},\"role\":{},",
@@ -1129,14 +1444,644 @@ fn unpack_with_manifest(
             _ => String::new(),
         },
         timing_fields(&t)
-    ));
-    Ok(())
+    );
+    Ok(Accepted {
+        bytes,
+        data,
+        release,
+        manifest_version: verified.manifest.version,
+        new_state,
+        state_generation,
+        fields,
+    })
 }
 
 /// What a device trusts for manifests: one verify key, or a trust root.
 enum Anchor<'a> {
     Key(&'a VerifyKey),
     Root(trust::SignedRoot),
+}
+
+fn anchor_for<'a>(args: &Args, verifier: Option<&'a VerifyKey>) -> Result<Anchor<'a>, PackError> {
+    match (&args.trust, verifier) {
+        (Some(_), Some(_)) => Err(PackError::Signature(format!(
+            "give --trust or a verify key ({VERIFY_KEY_ENV}), not both"
+        ))),
+        (Some(path), None) => Ok(Anchor::Root(load_root(path)?)),
+        (None, Some(v)) => Ok(Anchor::Key(v)),
+        (None, None) => Err(PackError::Signature(format!(
+            "--manifest needs a trusted root (--trust) or a verify key: --verify-key or {VERIFY_KEY_ENV}"
+        ))),
+    }
+}
+
+/// slot-*: A/B install (see `slots`). Every command holds the slots lock
+/// from start to end, and needs the device key file: slots hold packs sealed
+/// with it, and the record's MAC key is derived from it.
+fn run_slot(
+    args: &Args,
+    packer: &Packer,
+    verifier: Option<&VerifyKey>,
+    secrets: &mut Secrets,
+    binding: &binding::Binding,
+) -> Result<(), PackError> {
+    let Some(pack_key) = &secrets.key else {
+        return Err(PackError::Passphrase(format!(
+            "{} needs the device key file: --key-file or {KEY_FILE_ENV}",
+            args.command
+        )));
+    };
+    let dir = slots::SlotDir::lock(Path::new(
+        args.slots.as_deref().expect("checked in parse_args"),
+    ))?;
+    let store = binding::Records::new(dir, pack_key, binding);
+    let record = store.load(pack_key)?;
+    match args.command.as_str() {
+        "slot-install" => slot_install(args, packer, verifier, secrets, &store, binding, record),
+        "slot-start" => {
+            let key = secrets.key.as_ref().expect("checked above");
+            slot_start(args, packer, key, &store, record)
+        }
+        "slot-commit" => {
+            let key = secrets.key.as_ref().expect("checked above");
+            slot_commit(packer, key, &store, record)
+        }
+        "slot-abort" => {
+            let next = record.abort()?;
+            store.save(&next)?;
+            let failed = record.trial.map_or("none", |t| t.slot.name());
+            log::info(&format!(
+                "\"msg\":\"slot trial aborted\",\"slot\":\"{failed}\",\"committed\":{},\"floor\":{},\"generation\":{}",
+                slot_json(next.committed),
+                next.floor,
+                next.generation
+            ));
+            Ok(())
+        }
+        "slot-status" => {
+            let mut out = io::stdout();
+            writeln!(out, "{}", status_json(&record))?;
+            Ok(out.flush()?)
+        }
+        "slot-verify" => {
+            let key = secrets.key.as_ref().expect("checked above");
+            slot_verify(packer, key, &store.dir, &record)
+        }
+        _ => unreachable!("validated in parse_args"),
+    }
+}
+
+fn slot_json(s: Option<slots::SlotId>) -> String {
+    s.map_or("null".into(), |s| format!("\"{}\"", s.name()))
+}
+
+/// slot-status: the record, as JSON. Public facts only: no key, and not the
+/// hash of the unpacked data (it would let anyone confirm a guess of it).
+fn status_json(r: &slots::Record) -> String {
+    let trial = match r.trial {
+        Some(t) => format!(
+            "{{\"slot\":\"{}\",\"attempts_left\":{},\"attempts_used\":{}}}",
+            t.slot.name(),
+            t.attempts_left,
+            t.attempts_used
+        ),
+        None => "null".into(),
+    };
+    let slot = |s: slots::SlotId| {
+        let i = r.slot(s);
+        format!(
+            "\"{}\":{{\"status\":\"{}\",\"release\":{},\"manifest_version\":{},\"pack_sha384\":\"{}\"}}",
+            s.name(),
+            i.status.name(),
+            i.release,
+            i.manifest_version,
+            slots::hex(&i.pack_hash)
+        )
+    };
+    format!(
+        "{{\"format\":1,\"generation\":{},\"committed\":{},\"floor\":{},\"trial\":{},\"slots\":{{{},{}}}}}",
+        r.generation,
+        slot_json(r.committed),
+        r.floor,
+        trial,
+        slot(slots::SlotId::A),
+        slot(slots::SlotId::B)
+    )
+}
+
+/// slot-install: every check of unpack --manifest, then the pack, still
+/// encrypted, goes into the slot that is not committed and becomes the
+/// trial. Order: the new record is computed first (so a release below the
+/// floor changes nothing), then the device state, the pack and the record
+/// are written. A crash between them leaves a record that doesn't match the
+/// slot's pack: that trial then fails its check and the committed slot runs.
+fn slot_install(
+    args: &Args,
+    packer: &Packer,
+    verifier: Option<&VerifyKey>,
+    secrets: &mut Secrets,
+    store: &binding::Records,
+    binding: &binding::Binding,
+    record: slots::Record,
+) -> Result<(), PackError> {
+    let manifest_path = args.manifest.as_deref().expect("checked in parse_args");
+    let state_path = Path::new(args.state.as_deref().expect("checked in parse_args"));
+    let anchor = anchor_for(args, verifier)?;
+    let a = verify_manifest_pack(
+        args,
+        packer,
+        &anchor,
+        manifest_path,
+        secrets,
+        binding,
+        Use::Slot,
+    )?;
+    // The header is authenticated now; the manifest must list the same release.
+    let header_release = Packer::release_of(&a.bytes);
+    if header_release != a.release {
+        return Err(PackError::Rollback(format!(
+            "pack header release {header_release} differs from the manifest's {}",
+            a.release
+        )));
+    }
+    let target = record.install_target();
+    let info = slots::SlotInfo {
+        status: slots::Status::Installed,
+        release: a.release,
+        manifest_version: a.manifest_version,
+        pack_hash: slots::sha384(&a.bytes),
+        plain_hash: slots::sha384(&a.data),
+    };
+    let attempts = match args.attempts {
+        0 => slots::DEFAULT_ATTEMPTS,
+        n => n,
+    };
+    let next = record.install(info, attempts)?;
+    binding.save_state(state_path, a.new_state, a.state_generation)?;
+    store.dir.write_pack(target, &a.bytes)?;
+    store.save(&next)?;
+    log::info(&format!(
+        "\"msg\":\"slot installed\",\"slot\":\"{}\",\"attempts\":{},\"committed\":{},\"floor\":{},\"generation\":{},\"pack_sha384\":\"{}\",{}",
+        target.name(),
+        attempts,
+        slot_json(next.committed),
+        next.floor,
+        next.generation,
+        slots::hex(&info.pack_hash),
+        a.fields
+    ));
+    Ok(())
+}
+
+/// Re-checks a slot against the record, and returns its data: the pack
+/// file's hash, a full key-file pack, AES-GCM with the key, the release in
+/// the authenticated header (the record's, and at least the floor), and the
+/// hash of the data.
+fn verify_slot(
+    dir: &slots::SlotDir,
+    r: &slots::Record,
+    s: slots::SlotId,
+    packer: &Packer,
+    key: &Key,
+) -> Result<Vec<u8>, PackError> {
+    let info = r.slot(s);
+    if info.status != slots::Status::Installed {
+        return Err(PackError::NoValidSlot(format!(
+            "slot {} is {}",
+            s.name(),
+            info.status.name()
+        )));
+    }
+    let bytes = read_limited(&dir.pack_path(s).to_string_lossy(), MAX_PACK_BYTES)?;
+    if slots::sha384(&bytes) != info.pack_hash {
+        return Err(PackError::Format(format!(
+            "slot {} pack does not match the record",
+            s.name()
+        )));
+    }
+    if Packer::is_delta(&bytes) || Packer::needs(&bytes) != Needs::KeyFile {
+        return Err(PackError::Format(format!(
+            "slot {} does not hold a full key-file pack",
+            s.name()
+        )));
+    }
+    // The record, not a signature, vouches for the slot: it was checked
+    // against the manifest at install, and the record's MAC covers its hash.
+    let sealed_only = Packer {
+        verifier: None,
+        ..*packer
+    };
+    let (data, _) = sealed_only.unpack_bytes_with_base(&bytes, None, Some(Secret::Key(key)))?;
+    let release = Packer::release_of(&bytes);
+    if release != info.release || release < r.floor {
+        return Err(PackError::Rollback(format!(
+            "slot {} holds release {release}, the record says {} (floor {})",
+            s.name(),
+            info.release,
+            r.floor
+        )));
+    }
+    if slots::sha384(&data) != info.plain_hash {
+        return Err(PackError::Format(format!(
+            "slot {} data does not match the record",
+            s.name()
+        )));
+    }
+    Ok(data)
+}
+
+/// slot-start: picks the slot, saves the record (so the start counts even
+/// if what runs next crashes or hangs), re-checks the slot, and writes its
+/// data. A trial that fails its check is marked failed and the committed
+/// slot runs instead; if that fails too, nothing runs (no_valid_slot).
+fn slot_start(
+    args: &Args,
+    packer: &Packer,
+    key: &Key,
+    store: &binding::Records,
+    mut record: slots::Record,
+) -> Result<(), PackError> {
+    let (data, choice) = loop {
+        let (next, choice) = record.start()?;
+        if record.trial.is_some() && !choice.trial {
+            log::warn(&format!(
+                "\"msg\":\"slot trial out of starts\",\"slot\":\"{}\",\"fallback\":\"{}\"",
+                record.trial.map_or("none", |t| t.slot.name()),
+                choice.slot.name()
+            ));
+        }
+        store.save(&next)?;
+        match verify_slot(&store.dir, &next, choice.slot, packer, key) {
+            Ok(data) => {
+                record = next;
+                break (data, choice);
+            }
+            Err(e) if choice.trial => {
+                log::warn(&format!(
+                    "\"msg\":\"slot trial failed its check\",\"slot\":\"{}\",\"error\":{}",
+                    choice.slot.name(),
+                    log::json_str(&e.to_string())
+                ));
+                record = next.trial_failed();
+                store.save(&record)?;
+            }
+            Err(e) => {
+                return Err(PackError::NoValidSlot(format!(
+                    "the committed slot {} fails its check ({e})",
+                    choice.slot.name()
+                )));
+            }
+        }
+    };
+    write_atomic(&args.paths[0], &data, args.force)?;
+    let info = record.slot(choice.slot);
+    log::info(&format!(
+        "\"msg\":\"slot started\",\"slot\":\"{}\",\"trial\":{},\"release\":{},\"attempts_left\":{},\"committed\":{},\"floor\":{},\"generation\":{},\"out_bytes\":{}",
+        choice.slot.name(),
+        choice.trial,
+        info.release,
+        record.trial.map_or(0, |t| t.attempts_left),
+        slot_json(record.committed),
+        record.floor,
+        record.generation,
+        data.len()
+    ));
+    Ok(())
+}
+
+/// slot-verify: a pre-flight check that changes nothing (no start is used,
+/// the generation stays). Re-proves the committed slot and the trial, if
+/// any, exactly as slot-start would, and prints the result as JSON. Clean
+/// means the record verifies, a committed slot exists and every slot that
+/// could run passes; anything else exits no_valid_slot.
+fn slot_verify(
+    packer: &Packer,
+    key: &Key,
+    dir: &slots::SlotDir,
+    record: &slots::Record,
+) -> Result<(), PackError> {
+    let check = |s: Option<slots::SlotId>| -> (String, bool) {
+        let Some(s) = s else {
+            return ("null".into(), true);
+        };
+        let release = record.slot(s).release;
+        match verify_slot(dir, record, s, packer, key) {
+            Ok(_) => (
+                format!(
+                    "{{\"slot\":\"{}\",\"release\":{release},\"ok\":true}}",
+                    s.name()
+                ),
+                true,
+            ),
+            Err(e) => (
+                format!(
+                    "{{\"slot\":\"{}\",\"release\":{release},\"ok\":false,\"code\":\"{}\",\"error\":{}}}",
+                    s.name(),
+                    e.exit_code().1,
+                    log::json_str(&e.to_string())
+                ),
+                false,
+            ),
+        }
+    };
+    let (committed, committed_ok) = check(record.committed);
+    let (trial, trial_ok) = check(record.trial.map(|t| t.slot));
+    let clean = record.committed.is_some() && committed_ok && trial_ok;
+    let mut out = io::stdout();
+    writeln!(
+        out,
+        "{{\"format\":1,\"clean\":{clean},\"generation\":{},\"floor\":{},\"committed\":{committed},\"trial\":{trial}}}",
+        record.generation, record.floor
+    )?;
+    out.flush()?;
+    log::info(&format!(
+        "\"msg\":\"slots verified\",\"clean\":{clean},\"committed_ok\":{},\"trial_ok\":{},\"generation\":{}",
+        record.committed.is_some() && committed_ok,
+        trial_ok,
+        record.generation
+    ));
+    if clean {
+        Ok(())
+    } else {
+        Err(PackError::NoValidSlot(match record.committed {
+            None => "no committed slot".into(),
+            Some(_) if !committed_ok => "the committed slot fails its check".into(),
+            Some(_) => "the trial slot fails its check".into(),
+        }))
+    }
+}
+
+/// slot-commit: the caller's health check passed. The trial must have been
+/// started, and is re-checked first: a trial whose slot no longer verifies
+/// is marked failed instead of committed.
+fn slot_commit(
+    packer: &Packer,
+    key: &Key,
+    store: &binding::Records,
+    record: slots::Record,
+) -> Result<(), PackError> {
+    let next = record.commit()?;
+    let slot = record.trial.expect("commit needs a trial").slot;
+    if let Err(e) = verify_slot(&store.dir, &record, slot, packer, key) {
+        store.save(&record.trial_failed())?;
+        return Err(PackError::NoValidSlot(format!(
+            "the trial slot {} fails its check ({e}); it was marked failed",
+            slot.name()
+        )));
+    }
+    store.save(&next)?;
+    log::info(&format!(
+        "\"msg\":\"slot committed\",\"slot\":\"{}\",\"floor\":{},\"generation\":{}",
+        slot.name(),
+        next.floor,
+        next.generation
+    ));
+    Ok(())
+}
+
+/// The device binding of this run (see `binding`): the device secret (a key
+/// file from --device-key or STROKEPACK_DEVICE_KEY, or a hardware key from
+/// --device-key-helper) and the counter, if any. For seal with both kinds,
+/// the key file is returned apart: the secret the device moves away from.
+fn binding_for(
+    args: &Args,
+    pack_key: Option<&Key>,
+) -> Result<(binding::Binding, Option<binding::DeviceSecret>), PackError> {
+    let binds = (args.command == "unpack" && args.manifest.is_some())
+        || args.command.starts_with("slot-")
+        || args.command == "seal";
+    if !binds {
+        return Ok((binding::Binding::default(), None));
+    }
+    let declared = profile::Profile::declared(args.profile)?;
+    let key_file = match key_path(&args.device_key, binding::DEVICE_KEY_ENV) {
+        Some(p) => Some(binding::DeviceKey::from_file(&p)?),
+        None => None,
+    };
+    let (device, previous) = match (&args.device_key_helper, key_file) {
+        (Some(h), Some(k)) if args.command == "seal" => (
+            Some(binding::DeviceSecret::Hardware(binding::HardwareKey::new(
+                h,
+            )?)),
+            Some(binding::DeviceSecret::KeyFile(k)),
+        ),
+        // Only from the environment here (parse_args refuses both options):
+        // which key is meant is unclear, so refuse.
+        (Some(_), Some(_)) => {
+            return Err(PackError::Passphrase(format!(
+                "--device-key-helper was given and {} is set: give one device key",
+                binding::DEVICE_KEY_ENV
+            )));
+        }
+        (Some(h), None) => (
+            Some(binding::DeviceSecret::Hardware(binding::HardwareKey::new(
+                h,
+            )?)),
+            None,
+        ),
+        (None, Some(k)) => (Some(binding::DeviceSecret::KeyFile(k)), None),
+        (None, None) => (None, None),
+    };
+    let counter: Option<Box<dyn binding::Counter>> = match (
+        &args.counter,
+        &args.counter_helper,
+        &device,
+    ) {
+        (None, None, _) => None,
+        (_, _, None) => {
+            return Err(PackError::Passphrase(format!(
+                "--counter and --counter-helper need a device key: --device-key, --device-key-helper or {}",
+                binding::DEVICE_KEY_ENV
+            )));
+        }
+        (Some(p), _, Some(d)) => Some(Box::new(binding::FileCounter::new(Path::new(p), d))),
+        (None, Some(h), Some(_)) => Some(Box::new(binding::HelperCounter::new(h)?)),
+    };
+    if let (Some(binding::DeviceSecret::KeyFile(old)), Some(p)) = (&previous, pack_key)
+        && old.as_bytes() == p.as_bytes()
+    {
+        return Err(PackError::Passphrase(
+            "the device key must not be the pack key".into(),
+        ));
+    }
+    Ok((
+        binding::Binding::new(device, counter, pack_key, declared)?,
+        previous,
+    ))
+}
+
+/// seal: binds a device once. The state file and the slot record are
+/// sealed under the device secret (format 3, bound MAC) at this run's
+/// profile, each with a new generation, and the counter is created (a file)
+/// and raised to them; a missing file is created empty, so the profile holds
+/// from the first run. A file already sealed is checked and left as it is,
+/// unless the profile is raised. With `previous` (the old key file, when
+/// moving to a hardware key), files sealed under it, and a counter file, are
+/// re-sealed under the new secret; nothing that verifies under neither is
+/// touched. Both files are read (raising the profile to the highest they
+/// carry) before either is written, so they end at the same profile. There
+/// is no unseal, and no lowering of the profile.
+fn seal(
+    args: &Args,
+    secrets: &Secrets,
+    binding: &binding::Binding,
+    previous: Option<&binding::DeviceSecret>,
+) -> Result<(), PackError> {
+    /// What to do with one file.
+    enum Plan<T> {
+        Create,
+        /// Sealed under this device already: (contents, generation, profile).
+        Keep(T, u64, profile::Profile),
+        /// Sealed (or resealed) from these contents, loaded at a generation.
+        Write(&'static str, T, u64),
+    }
+    let Some(device) = binding.device() else {
+        return Err(PackError::Passphrase(format!(
+            "seal needs the device key: --device-key, --device-key-helper or {}",
+            binding::DEVICE_KEY_ENV
+        )));
+    };
+    // The counter file first: the checks below read it under the new secret.
+    let mut created_counter = false;
+    let mut resealed_counter = false;
+    if let Some(p) = &args.counter {
+        let counter = binding::FileCounter::new(Path::new(p), device);
+        if let Some(old) = previous {
+            resealed_counter =
+                counter.reseal_from(&binding::FileCounter::new(Path::new(p), old))?;
+        }
+        created_counter = counter.create_if_missing()?;
+    }
+
+    // Read both.
+    let state = match &args.state {
+        None => None,
+        Some(path) => {
+            let path = Path::new(path);
+            let sealed_at = "the device state is sealed at";
+            let plan = match fs::read(path) {
+                // A missing file is new only while its counter is 0: else
+                // it was deleted, and is refused like an older copy.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    binding.check(binding::CounterName::State, 0)?;
+                    Plan::Create
+                }
+                Err(e) => return Err(PackError::Io(e)),
+                Ok(b) if b.len() > 3 && b[3] == device::SEALED => {
+                    match device::DeviceState::from_sealed_bytes(&b, device.state_auth().as_ref()) {
+                        Ok((st, g, p)) => {
+                            binding.raise(p, sealed_at)?;
+                            binding.check(binding::CounterName::State, g)?;
+                            Plan::Keep(st, g, p)
+                        }
+                        Err(e @ PackError::Format(_)) => {
+                            let Some(old) = previous else { return Err(e) };
+                            let (st, g, p) = device::DeviceState::from_sealed_bytes(
+                                &b,
+                                old.state_auth().as_ref(),
+                            )?;
+                            binding.raise(p, sealed_at)?;
+                            binding.check(binding::CounterName::State, g)?;
+                            Plan::Write("resealed", st, g)
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(b) => Plan::Write("sealed", device::DeviceState::from_bytes(&b)?, 0),
+            };
+            Some((path, plan))
+        }
+    };
+    let slots = match &args.slots {
+        None => None,
+        Some(dir) => {
+            let Some(pack_key) = &secrets.key else {
+                return Err(PackError::Passphrase(format!(
+                    "seal --slots needs the pack key file: --key-file or {KEY_FILE_ENV}"
+                )));
+            };
+            let dir = slots::SlotDir::lock(Path::new(dir))?;
+            let bound = device.record_auth(pack_key);
+            let sealed_at = "the slot record is sealed at";
+            let plan = if !dir.has_record() {
+                binding.check(binding::CounterName::Slots, 0)?;
+                Plan::Create
+            } else {
+                match dir.load(bound.as_ref()) {
+                    Ok(r) => {
+                        binding.raise(r.profile, sealed_at)?;
+                        binding.check(binding::CounterName::Slots, r.generation)?;
+                        Plan::Keep(r, r.generation, r.profile)
+                    }
+                    Err(PackError::Format(_)) => {
+                        // Converted only from what verifies: the old device
+                        // key, or (from an unbound device) the fleet key.
+                        let (r, what) = match previous
+                            .map(|old| dir.load(old.record_auth(pack_key).as_ref()))
+                        {
+                            Some(Ok(r)) => (r, "resealed"),
+                            _ => (
+                                dir.load(&slots::MacKey::derive(pack_key.as_bytes()))?,
+                                "sealed",
+                            ),
+                        };
+                        binding.raise(r.profile, sealed_at)?;
+                        binding.check(binding::CounterName::Slots, r.generation)?;
+                        Plan::Write(what, r, r.generation)
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            Some((dir, bound, plan))
+        }
+    };
+
+    // Then write both, at the profile now in force.
+    let profile = binding.profile();
+    let mut fields = Vec::new();
+    if let Some((path, plan)) = state {
+        let (what, generation) = match plan {
+            Plan::Create => (
+                "created",
+                binding.save_state(path, device::DeviceState::default(), 0)?,
+            ),
+            Plan::Keep(st, g, p) if p < profile => {
+                ("profile raised", binding.save_state(path, st, g)?)
+            }
+            Plan::Keep(_, g, _) => ("already sealed", g),
+            Plan::Write(what, st, g) => (what, binding.save_state(path, st, g)?),
+        };
+        binding.advance(binding::CounterName::State, generation)?;
+        fields.push(format!(
+            "\"state\":\"{what}\",\"state_generation\":{generation}"
+        ));
+    }
+    if let Some((dir, bound, plan)) = slots {
+        let write = |r: slots::Record| -> Result<u64, PackError> {
+            let next = slots::Record {
+                profile,
+                ..r.resealed()
+            };
+            dir.save(&next, bound.as_ref())?;
+            Ok(next.generation)
+        };
+        let (what, generation) = match plan {
+            Plan::Create => ("created", write(slots::Record::default())?),
+            Plan::Keep(r, _, p) if p < profile => ("profile raised", write(r)?),
+            Plan::Keep(_, g, _) => ("already sealed", g),
+            Plan::Write(what, r, _) => (what, write(r)?),
+        };
+        binding.advance(binding::CounterName::Slots, generation)?;
+        fields.push(format!(
+            "\"slots\":\"{what}\",\"slots_generation\":{generation}"
+        ));
+    }
+    log::info(&format!(
+        "\"msg\":\"device sealed\",\"binding\":\"{}\",\"profile\":\"{profile}\",\"counter_created\":{created_counter},\"counter_resealed\":{resealed_counter},{}",
+        binding.mode(),
+        fields.join(",")
+    ));
+    Ok(())
 }
 
 /// Most newer roots one `trust` call may step through.
@@ -1265,8 +2210,10 @@ fn main() -> ExitCode {
                 log::json_str(&e)
             ));
             eprintln!(
-                "usage: strokepack pack <in> <out> [--encrypt] [--no-compress] [--force] [--base <full.spk>] [--packed] [--hash sha256|sha384|sha512]\n       strokepack unpack <in> <out|-> [--force] [--base <full.spk>] [--min-hash sha256|sha384|sha512]\n       strokepack bench <file> [--encrypt] [--packed]\n       strokepack convert <in> <out> [--packed] [--force]   (text <-> packed strokes)\n       packed strokes (5 per byte, ~5.8x smaller): pack --packed; unpack reads both\n       strokepack keygen <key-file>\n       versions: pack --release <n>, unpack --min-release <n>\n       secrets: --key-file <path> | STROKEPACK_KEY_FILE | STROKEPACK_PASSPHRASE\n       signatures: strokepack sign-keygen <private> <public> [--classic | --ml-dsa-87] (hybrid Ed25519 + ML-DSA-65; --ml-dsa-87 for ML-DSA-87; --classic for Ed25519 only); pack --sign-key <private> | STROKEPACK_SIGN_KEY; unpack --verify-key <public> | STROKEPACK_VERIFY_KEY\n       manifests: strokepack manifest <out> <name>=<pack>... --manifest-version <n> --expires-in <seconds> [--packed] (signing key as for pack); unpack <in> <out|-> --manifest <m> --name <name> --state <device-state> [--start-time <unix|YYYY-MM-DD>] [--min-manifest-version <n>] (needs a verify key)
-       trust roots: strokepack root <out> <spec> [--packed] [--force]; root-sign <in> <out> (signing key as for pack); trust <trusted-root> <newer-root>... (device, oldest first); unpack ... --manifest <m> --trust <trusted-root> instead of a verify key"
+                "usage: strokepack pack <in> <out> [--encrypt] [--no-compress] [--force] [--base <full.spk>] [--packed] [--hash sha256|sha384|sha512]\n       strokepack unpack <in> <out|-> [--force] [--base <full.spk>] [--min-hash sha256|sha384|sha512]\n       strokepack bench <file> [--encrypt] [--packed]\n       strokepack convert <in> <out> [--packed] [--force]   (text <-> packed strokes)\n       packed strokes (5 per byte, ~5.8x smaller): pack --packed; unpack reads both\n       strokepack keygen <key-file>\n       versions: pack --release <n>, unpack --min-release <n>\n       secrets: --key-file <path> | STROKEPACK_KEY_FILE | STROKEPACK_PASSPHRASE\n       signatures: strokepack sign-keygen <private> <public> [--classic | --ml-dsa-87 | --pure-ml-dsa-87] (hybrid Ed25519 + ML-DSA-65; --ml-dsa-87 for hybrid with ML-DSA-87; --pure-ml-dsa-87 for ML-DSA-87 alone, CNSA 2.0; --classic for Ed25519 only); pack --sign-key <private> | STROKEPACK_SIGN_KEY; unpack --verify-key <public> | STROKEPACK_VERIFY_KEY\n       manifests: strokepack manifest <out> <name>=<pack>... --manifest-version <n> --expires-in <seconds> [--packed] (signing key as for pack); unpack <in> <out|-> --manifest <m> --name <name> --state <device-state> [--start-time <unix|YYYY-MM-DD>] [--min-manifest-version <n>] (needs a verify key)
+       trust roots: strokepack root <out> <spec> [--packed] [--force]; root-sign <in> <out> (signing key as for pack); trust <trusted-root> <newer-root>... (device, oldest first); unpack ... --manifest <m> --trust <trusted-root> instead of a verify key
+       A/B slots: strokepack slot-install <in> --slots <dir> --manifest <m> --name <name> --state <device-state> (--trust <root> | --verify-key <k>) --key-file <k> [--attempts 1-10]; slot-start <out|-> --slots <dir> --key-file <k> [--force]; slot-commit | slot-abort | slot-status | slot-verify --slots <dir> --key-file <k>
+       device binding (unpack --manifest, slot-*): --device-key <k> | STROKEPACK_DEVICE_KEY | --device-key-helper <absolute path> (hardware key), [--counter <file> | --counter-helper <absolute path>], [--profile hardware|keyfile|dev | STROKEPACK_PROFILE] (refuses weaker bindings; production: hardware); strokepack seal (--device-key <k> | --device-key-helper <h> [--device-key <old k>]) [--state <device-state>] [--slots <dir> --key-file <k>] [--counter <file> | --counter-helper <path>] [--profile <p>] (once per device, and to raise the profile; no unseal)"
             );
             return ExitCode::from(error::EXIT_USAGE);
         }
@@ -1476,11 +2423,34 @@ mod tests {
         assert!(!parse(&["sign-keygen", "priv", "pub"]).unwrap().ml_dsa_87);
         assert!(parse(&["sign-keygen", "priv", "pub", "--ml-dsa-87", "--classic"]).is_err());
         assert!(parse(&["sign-keygen", "priv", "pub", "--ml-dsa-65"]).is_err());
+        let p = parse(&["sign-keygen", "priv", "pub", "--pure-ml-dsa-87"]).unwrap();
+        assert!(p.pure_ml_dsa_87 && !p.ml_dsa_87 && !p.classic);
+        assert!(
+            !parse(&["sign-keygen", "priv", "pub"])
+                .unwrap()
+                .pure_ml_dsa_87
+        );
+        for both in [
+            &["--pure-ml-dsa-87", "--ml-dsa-87"][..],
+            &["--pure-ml-dsa-87", "--classic"],
+            &["--classic", "--ml-dsa-87", "--pure-ml-dsa-87"],
+        ] {
+            let mut argv = vec!["sign-keygen", "priv", "pub"];
+            argv.extend_from_slice(both);
+            let err = parse(&argv).err().unwrap();
+            assert!(err.contains("choose one of"), "{both:?}: {err}");
+        }
+        assert!(parse(&["sign-keygen", "priv", "pub", "--pure-ml-dsa-65"]).is_err());
         for cmd in [
             &["pack", "a", "b", "--ml-dsa-87"][..],
             &["unpack", "a", "b", "--ml-dsa-87"],
             &["keygen", "k", "--ml-dsa-87"],
             &["convert", "a", "b", "--ml-dsa-87"],
+            &["pack", "a", "b", "--pure-ml-dsa-87"],
+            &["unpack", "a", "b", "--pure-ml-dsa-87"],
+            &["keygen", "k", "--pure-ml-dsa-87"],
+            &["convert", "a", "b", "--pure-ml-dsa-87"],
+            &["manifest", "m", "a=b", "--pure-ml-dsa-87"],
         ] {
             assert!(parse(cmd).is_err(), "{cmd:?}");
         }
@@ -1743,6 +2713,7 @@ mod tests {
             &["--base", "x"],
             &["--classic"],
             &["--ml-dsa-87"],
+            &["--pure-ml-dsa-87"],
             &["--verify-key", "v"],
             &["--manifest", "x"],
         ] {
@@ -2101,5 +3072,348 @@ mod tests {
             Err(PackError::Format(_))
         ));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const INSTALL: &[&str] = &[
+        "slot-install",
+        "in.spk",
+        "--slots",
+        "slots",
+        "--manifest",
+        "m.spm",
+        "--name",
+        "app",
+        "--state",
+        "dev.state",
+        "--trust",
+        "root.spr",
+        "--key-file",
+        "k",
+    ];
+
+    fn with(base: &[&str], extra: &[&str]) -> Vec<String> {
+        base.iter().chain(extra).map(|s| s.to_string()).collect()
+    }
+
+    fn parse_vec(v: Vec<String>) -> Result<Args, String> {
+        parse_args_from(v.into_iter())
+    }
+
+    #[test]
+    fn slot_install_parses() {
+        let a = parse(INSTALL).unwrap();
+        assert_eq!(a.command, "slot-install");
+        assert_eq!(a.slots.as_deref(), Some("slots"));
+        assert_eq!(a.attempts, 0, "0 means the default");
+        let a = parse_vec(with(INSTALL, &["--attempts", "10"])).unwrap();
+        assert_eq!(a.attempts, slots::MAX_ATTEMPTS);
+        let a = parse_vec(with(INSTALL, &["--attempts", "1"])).unwrap();
+        assert_eq!(a.attempts, 1);
+        // The other ways to name a signer, and the other unpack checks.
+        let mut v = with(INSTALL, &["--min-hash", "sha384", "--min-release", "4"]);
+        let i = v.iter().position(|s| s == "--trust").unwrap();
+        v.splice(
+            i..i + 2,
+            ["--verify-key".to_string(), "pub.key".to_string()],
+        );
+        assert!(parse_vec(v).is_ok());
+    }
+
+    #[test]
+    fn slot_attempts_are_bounded() {
+        for bad in ["0", "11", "255", "256", "-1", "three", "1.5"] {
+            assert!(
+                parse_vec(with(INSTALL, &["--attempts", bad])).is_err(),
+                "--attempts {bad}"
+            );
+        }
+        assert!(parse_vec(with(INSTALL, &["--attempts"])).is_err());
+        assert!(parse_vec(with(INSTALL, &["--attempts", "2", "--attempts", "3"])).is_err());
+    }
+
+    #[test]
+    fn slot_install_needs_a_manifest_and_state() {
+        let drop = |opt: &str| {
+            let mut v = with(INSTALL, &[]);
+            let i = v.iter().position(|s| s == opt).unwrap();
+            v.drain(i..i + 2);
+            parse_vec(v)
+        };
+        for opt in ["--slots", "--manifest", "--name", "--state"] {
+            assert!(drop(opt).is_err(), "without {opt}");
+        }
+        // Neither --trust nor --verify-key: refused at run time (no signer).
+        assert!(drop("--trust").is_ok());
+        assert!(parse_vec(with(INSTALL, &["--verify-key", "pub.key"])).is_err());
+    }
+
+    #[test]
+    fn slot_commands_refuse_pack_making_options() {
+        for extra in [
+            &["--encrypt"][..],
+            &["--no-compress"],
+            &["--packed"],
+            &["--base", "full.spk"],
+            &["--release", "3"],
+            &["--sign-key", "s.key"],
+            &["--hash", "sha384"],
+            &["--merkle"],
+            &["--classic"],
+            &["--force"],
+            &["--expires-in", "60"],
+        ] {
+            assert!(parse_vec(with(INSTALL, extra)).is_err(), "{extra:?}");
+        }
+    }
+
+    #[test]
+    fn slot_command_shapes() {
+        let ok = |v: &[&str]| parse(v).is_ok();
+        assert!(ok(&["slot-start", "-", "--slots", "d", "--key-file", "k"]));
+        assert!(ok(&["slot-start", "out", "--slots", "d", "--force"]));
+        assert!(ok(&["slot-commit", "--slots", "d"]));
+        assert!(ok(&["slot-abort", "--slots", "d"]));
+        assert!(ok(&["slot-status", "--slots", "d"]));
+        assert!(ok(&["slot-verify", "--slots", "d"]));
+        assert!(!ok(&["slot-verify", "x", "--slots", "d"]));
+        assert!(!ok(&["slot-verify", "--slots", "d", "--force"]));
+        // Paths: one output for start, none for the others.
+        assert!(!ok(&["slot-start", "--slots", "d"]));
+        assert!(!ok(&["slot-start", "a", "b", "--slots", "d"]));
+        assert!(!ok(&["slot-commit", "x", "--slots", "d"]));
+        assert!(!ok(&["slot-status", "x", "--slots", "d"]));
+        // --slots is required, given once, and not empty.
+        assert!(!ok(&["slot-status"]));
+        assert!(!ok(&["slot-status", "--slots"]));
+        assert!(!ok(&["slot-status", "--slots", ""]));
+        assert!(!ok(&["slot-status", "--slots", "d", "--slots", "e"]));
+        // Options that belong to other slot commands.
+        assert!(!ok(&["slot-start", "-", "--slots", "d", "--attempts", "2"]));
+        assert!(!ok(&["slot-commit", "--slots", "d", "--force"]));
+        assert!(!ok(&["slot-start", "-", "--slots", "d", "--manifest", "m"]));
+        assert!(!ok(&["slot-commit", "--slots", "d", "--state", "s"]));
+        assert!(!ok(&["slot-abort", "--slots", "d", "--trust", "r"]));
+        assert!(!ok(&[
+            "slot-status",
+            "--slots",
+            "d",
+            "--min-hash",
+            "sha512"
+        ]));
+        // --slots and --attempts belong to slot commands only.
+        assert!(!ok(&["unpack", "a", "b", "--slots", "d"]));
+        assert!(!ok(&["pack", "a", "b", "--attempts", "2"]));
+        assert!(!ok(&["slot-reboot", "--slots", "d"]));
+    }
+
+    /// An absolute path on this platform (the helper itself need not exist
+    /// for parsing).
+    const HELPER: &str = if cfg!(windows) {
+        "C:\\counter\\helper.cmd"
+    } else {
+        "/usr/libexec/counter-helper"
+    };
+
+    #[test]
+    fn profile_option_rules() {
+        let slot = |extra: &[&str]| {
+            let mut v = vec!["slot-status", "--slots", "d"];
+            v.extend_from_slice(extra);
+            parse(&v)
+        };
+        let hw = ["--device-key-helper", HELPER, "--counter-helper", HELPER];
+        // Each name parses; nothing else does, and only once.
+        for (name, p) in [
+            ("dev", profile::Profile::Dev),
+            ("keyfile", profile::Profile::KeyFile),
+            ("hardware", profile::Profile::Hardware),
+        ] {
+            let mut v = hw.to_vec();
+            v.extend_from_slice(&["--profile", name]);
+            assert_eq!(slot(&v).unwrap().profile, Some(p), "{name}");
+        }
+        for bad in [
+            &["--profile"][..],
+            &["--profile", "prod"],
+            &["--profile", "Hardware"],
+        ] {
+            let mut v = hw.to_vec();
+            v.extend_from_slice(bad);
+            assert!(slot(&v).is_err(), "{bad:?}");
+        }
+        let mut twice = hw.to_vec();
+        twice.extend_from_slice(&["--profile", "dev", "--profile", "hardware"]);
+        assert!(slot(&twice).is_err());
+        // hardware: both helpers.
+        assert!(slot(&["--profile", "hardware", "--device-key-helper", HELPER]).is_err());
+        assert!(
+            slot(&[
+                "--profile",
+                "hardware",
+                "--device-key",
+                "k",
+                "--counter-helper",
+                HELPER
+            ])
+            .is_err()
+        );
+        // keyfile: any device key (checked at run time: it may come from the
+        // environment) and the counter helper, never a counter file.
+        assert!(
+            slot(&[
+                "--profile",
+                "keyfile",
+                "--device-key",
+                "k",
+                "--counter-helper",
+                HELPER
+            ])
+            .is_ok()
+        );
+        assert!(slot(&["--profile", "keyfile", "--counter-helper", HELPER]).is_ok());
+        assert!(slot(&["--profile", "keyfile", "--device-key", "k"]).is_err());
+        for p in ["keyfile", "hardware"] {
+            let e = slot(&["--profile", p, "--device-key", "k", "--counter", "c"])
+                .err()
+                .unwrap();
+            assert!(e.contains("refuses --counter"), "{e}");
+        }
+        // dev: anything, a counter file included.
+        assert!(slot(&["--profile", "dev", "--device-key", "k", "--counter", "c"]).is_ok());
+        assert!(slot(&["--profile", "dev"]).is_ok());
+        // Only where the device's files are read.
+        assert!(parse(&["pack", "a", "b", "--profile", "dev"]).is_err());
+        assert!(parse(&["unpack", "a", "b", "--profile", "dev"]).is_err());
+        assert!(
+            parse(&[
+                "seal",
+                "--state",
+                "s",
+                "--device-key",
+                "k",
+                "--profile",
+                "dev"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn binding_options_parse_where_state_is_read() {
+        let ok = |v: &[&str]| parse(v).is_ok();
+        let key = ["--device-key", "dev.key"];
+        // slot-* and unpack --manifest take a device key and a counter.
+        let a = parse_vec(with(INSTALL, &key)).unwrap();
+        assert_eq!(a.device_key.as_deref(), Some("dev.key"));
+        let a = parse_vec(with(INSTALL, &["--device-key", "d", "--counter", "c"])).unwrap();
+        assert_eq!(a.counter.as_deref(), Some("c"));
+        let a = parse_vec(with(INSTALL, &["--counter-helper", HELPER])).unwrap();
+        assert_eq!(a.counter_helper.as_deref(), Some(HELPER));
+        assert!(ok(&["slot-status", "--slots", "d", "--device-key", "k"]));
+        assert!(ok(&[
+            "unpack",
+            "a",
+            "b",
+            "--manifest",
+            "m",
+            "--name",
+            "n",
+            "--state",
+            "s",
+            "--device-key",
+            "k",
+            "--counter",
+            "c"
+        ]));
+        // Elsewhere they would do nothing: refused.
+        for cmd in [
+            &["pack", "a", "b"][..],
+            &["unpack", "a", "b"],
+            &["keygen", "k"],
+            &[
+                "manifest",
+                "m",
+                "a=b",
+                "--manifest-version",
+                "1",
+                "--expires-in",
+                "60",
+            ],
+        ] {
+            for extra in [&key[..], &["--counter", "c"], &["--counter-helper", HELPER]] {
+                let v: Vec<&str> = cmd.iter().chain(extra).copied().collect();
+                assert!(!ok(&v), "{v:?}");
+            }
+        }
+        // Given once, with a value that is not a flag or empty.
+        assert!(parse_vec(with(INSTALL, &["--device-key"])).is_err());
+        assert!(parse_vec(with(INSTALL, &["--device-key", ""])).is_err());
+        assert!(parse_vec(with(INSTALL, &["--device-key", "--counter"])).is_err());
+        assert!(parse_vec(with(INSTALL, &["--device-key", "a", "--device-key", "b"])).is_err());
+        assert!(parse_vec(with(INSTALL, &["--counter", "a", "--counter", "b"])).is_err());
+        // One counter kind; a helper by absolute path only.
+        assert!(
+            parse_vec(with(
+                INSTALL,
+                &["--counter", "c", "--counter-helper", HELPER]
+            ))
+            .is_err()
+        );
+        for rel in ["helper.sh", "./helper.sh", "bin/helper"] {
+            assert!(
+                parse_vec(with(INSTALL, &["--counter-helper", rel])).is_err(),
+                "{rel}"
+            );
+        }
+    }
+
+    #[test]
+    fn seal_command_shapes() {
+        let ok = |v: &[&str]| parse(v).is_ok();
+        assert!(ok(&["seal", "--state", "s", "--device-key", "k"]));
+        assert!(ok(&["seal", "--slots", "d", "--key-file", "p"]));
+        assert!(ok(&[
+            "seal",
+            "--state",
+            "s",
+            "--slots",
+            "d",
+            "--key-file",
+            "p",
+            "--device-key",
+            "k",
+            "--counter",
+            "c"
+        ]));
+        assert!(ok(&["seal", "--state", "s", "--counter-helper", HELPER]));
+        // Something to seal, and no paths.
+        assert!(!ok(&["seal", "--device-key", "k"]));
+        assert!(!ok(&["seal", "x", "--state", "s"]));
+        // Nothing that makes, verifies or writes a pack.
+        for extra in [
+            &["--force"][..],
+            &["--encrypt"],
+            &["--packed"],
+            &["--release", "2"],
+            &["--min-release", "2"],
+            &["--verify-key", "v"],
+            &["--trust", "r"],
+            &["--manifest", "m", "--name", "n"],
+            &["--start-time", "2026-12-12"],
+            &["--attempts", "2"],
+            &["--hash", "sha384"],
+            &["--min-hash", "sha384"],
+            &["--sign-key", "s"],
+        ] {
+            let v: Vec<&str> = ["seal", "--state", "s"]
+                .iter()
+                .chain(extra)
+                .copied()
+                .collect();
+            assert!(!ok(&v), "{v:?}");
+        }
+        // --state still belongs to unpack --manifest, slot-install and seal.
+        assert!(!ok(&["slot-commit", "--slots", "d", "--state", "s"]));
+        assert!(!ok(&["unpack", "a", "b", "--state", "s"]));
     }
 }

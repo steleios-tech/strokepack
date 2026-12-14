@@ -57,6 +57,11 @@ impl Key {
         Ok(key)
     }
 
+    /// The raw key, for deriving the A/B slot record's MAC key (HKDF).
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     /// The key-file text: 64 lowercase hex characters and a newline.
     pub fn to_key_file(&self) -> String {
         let mut s: String = self.0.iter().map(|b| format!("{b:02x}")).collect();

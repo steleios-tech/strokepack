@@ -8,14 +8,17 @@ import { ChaCha20 } from "./ChaCha20.ts";
  * strokes. The suite id is stored in the file header (and covered by the
  * tag), so a reader picks the right cipher from the file itself.
  *
- *  - chacha20 (default): RFC 8439, block counter from 0. Fast and
- *    constant-time in plain software, so it suits IoT devices and phones
- *    without AES hardware.
+ *  - chacha20: RFC 8439, block counter from 0. Fast and constant-time in
+ *    plain software, so it suits IoT devices and phones without AES
+ *    hardware. Not a CNSA 2.0 algorithm.
  *  - aes-256-ctr: NIST SP 800-38A, counter = nonce || 32-bit block counter
  *    from 0. The fastest choice on CPUs with AES instructions (AES-NI, ARMv8).
- *  - aes-256-ctr-sha384, aes-256-ctr-sha512: the same AES-256-CTR keystream,
- *    with HKDF and HMAC on SHA-384 or SHA-512 (48- or 64-byte tag): every
- *    primitive in the CNSA 2.0 suite.
+ *  - aes-256-ctr-sha384 (default), aes-256-ctr-sha512: the same AES-256-CTR
+ *    keystream, with HKDF and HMAC on SHA-384 or SHA-512 (48- or 64-byte
+ *    tag): every primitive in the CNSA 2.0 suite.
+ *
+ * The default is only what a writer uses when it isn't told: every suite
+ * stays available, and the choice is the user's (`--cipher`, `suite`).
  *
  * Suites 1 and 2 use HKDF-SHA256 and HMAC-SHA256 (32-byte tag).
  *
@@ -45,7 +48,7 @@ export type SuiteName =
 	| "chacha20"
 	| "aes-256-ctr-sha384"
 	| "aes-256-ctr-sha512";
-export const DEFAULT_SUITE: SuiteName = "chacha20";
+export const DEFAULT_SUITE: SuiteName = "aes-256-ctr-sha384";
 
 function aesCtr(key: Uint8Array, nonce: Uint8Array): KeystreamSource {
 	const iv = Buffer.alloc(16);

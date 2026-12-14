@@ -27,8 +27,10 @@ pub const MAX_HASH_BYTES: usize = 64;
 /// Ordered by strength, so `suite >= min` is the policy check.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HashSuite {
-    #[default]
     Sha256,
+    /// The base (CNSA 2.0): new packs and roots use it, and it is the weakest
+    /// suite accepted unless --min-hash sha256 lowers it for old packs.
+    #[default]
     Sha384,
     Sha512,
 }

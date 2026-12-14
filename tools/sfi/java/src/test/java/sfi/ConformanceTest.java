@@ -214,4 +214,25 @@ class ConformanceTest {
         k[31] ^= 1;
         return k;
     }
+
+    static Stream<Vectors.KeyFileCase> keyFiles() {
+        return Vectors.get().keyFiles().stream();
+    }
+
+    /** Every reader runs these: ASCII hex in either case decodes; nothing else does. */
+    @ParameterizedTest(name = "sharedKeyFileCase: {0}")
+    @MethodSource("keyFiles")
+    void sharedKeyFileCase(Vectors.KeyFileCase c) throws SfiException {
+        if (c.key() == null) {
+            SfiException e = assertThrows(SfiException.class, () -> KeyFile.parse(c.file()), c.name());
+            assertEquals(SfiException.Reason.INVALID_KEY_FILE, e.reason(), c.name());
+        } else {
+            assertEquals(c.key(), Vectors.hex(KeyFile.parse(c.file())), c.name());
+        }
+    }
+
+    @Test
+    void sharedKeyFileCasesArePresent() {
+        assertTrue(Vectors.get().keyFiles().size() >= 30);
+    }
 }

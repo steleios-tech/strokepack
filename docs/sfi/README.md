@@ -71,7 +71,13 @@ reject any byte ≥ 243 and any non-zero padding trit.
 
 - **Key file:** exactly 64 hex characters, optionally followed by `\n` or
   `\r\n`. It decodes to the 32-byte master key `K`. (Same format as
-  strokepack key files.)
+  strokepack key files.) The hex digits are the ASCII bytes `0`–`9`,
+  `a`–`f` and `A`–`F`: either case decodes to the same key. Nothing else
+  is a digit: no Unicode digits or lookalike letters (Cyrillic `а`,
+  full-width `ａ`), no byte order mark, no `0x` prefix, no spaces or tabs,
+  and no line ending other than one `\n` or `\r\n`. A reader checks the
+  bytes and never normalises or case-folds the text first. The
+  `keyFiles` cases in `vectors.json` pin this rule for every reader.
 - **Cipher suites:**
 
   | id   | name                 | keystream | hash    | tagBytes | MAC label                |
@@ -87,12 +93,13 @@ reject any byte ≥ 243 and any non-zero padding trit.
   - **ChaCha20:** RFC 8439 §2.4: 96-bit `nonce`, 32-bit block counter
     starting at **0** (not 1); stop at 2³² blocks.
 
-  ChaCha20 is the default for writers: it is fast and constant-time in
-  plain software, so it suits IoT devices and phones without AES hardware.
-  AES-256-CTR is the faster choice on CPUs with AES instructions. Suites
-  `03` and `04` use the same AES-256-CTR keystream with SHA-384 or SHA-512
-  for HKDF and HMAC, for deployments that require them (for example CNSA
-  2.0, which names AES-256 and SHA-384). A reader
+  `aes-256-ctr-sha384` (`03`) is the default for writers: AES-256 with
+  SHA-384 for HKDF and HMAC, the algorithms CNSA 2.0 names. `04` does the
+  same with SHA-512. The default only applies when the user names no suite;
+  every suite stays available. ChaCha20 (`02`) is fast and constant-time in
+  plain software, so it suits IoT devices and phones without AES hardware,
+  but it is not a CNSA 2.0 algorithm. AES-256-CTR with SHA-256 (`01`) is
+  kept for files written earlier. A reader
   must support every suite it may be given and refuse unknown ids. Ids are
   never reused; a new suite gets a new id and new vectors.
 - **Sub-keys:** HKDF with the suite's hash and an empty salt:

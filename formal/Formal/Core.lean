@@ -9,9 +9,9 @@ cos 45° = √2/2):
 
     similarity = (2M + A·√2) / (26·√(n·m))
 
-`Formal.Proofs` proves this equals the cosine similarity of the actual
-936-dimensional vectors stored in pgvector, and that `Score.atLeast` ranks
-words exactly as pgvector's cosine distance does — with no floating point.
+`Formal.Proofs` proves this equals the cosine similarity of the words'
+936-dimensional vectors, and that `Score.atLeast` ranks words exactly as
+their cosine distance does — with no floating point.
 
 Scope: letters/digits sit on the word's language plane, while emoji, math and
 special characters sit on shared planes at other angles. The proofs model

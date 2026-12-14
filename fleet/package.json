@@ -1,0 +1,10 @@
+{
+	"name": "strokepack-fleet",
+	"private": true,
+	"license": "Apache-2.0",
+	"description": "Device agent, fleet server core and dashboard for strokepack fleets.",
+	"type": "module",
+	"scripts": {
+		"test": "bun test"
+	}
+}

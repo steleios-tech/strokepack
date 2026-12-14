@@ -1,0 +1,8 @@
+# Changelog: fleet
+
+## Unreleased
+
+- Released under Apache-2.0 with the rest of strokepack: the device agent (`agent/`), the fleet server core (`server/`) and the dashboard (`dashboard/`).
+- Device agent (`agent/DeviceAgent.ts`): one update client for every fleet device. It holds the device's identity (an ML-DSA-87 report key: v2 reports only), its storage (A/B slots, sealed state, a report sequence number kept across restarts) and its binding profile. Each update runs pre-flight, a digest check (one more fetch if damaged), trial install, start, health check, then commit or abort, and a signed report with the exact slot status. Offers carry one pack per hash suite; each device takes the strongest it verifies at or above its own floor, so a mixed fleet (SHA-512-only and SHA-384-only devices) updates from one release. A device with no usable pack reports `offer_unsupported` (23) and installs nothing. Transport and the health check are hooks.
+- Report sequence recovery (`agent/SeqRecovery.ts`, `server/SeqRecoveryService.ts`): a device that lost its sequence file asks the server, in a signed request, for the last number it accepted; the answer is signed with the server's ML-DSA-87 key and bound to the device's nonce.
+- Fleet server core: device registry and enrolment (`Enrolment.ts`), offer targeting for mixed fleets (`Targeting.ts`), ML-DSA-87 signed operator commands with approvals (`OperatorCommands.ts`), report intake and audit chain (`ReportService.ts`, `ReportStore.ts`), rollouts, triage, fleet status and audit queries, the CNSA 2.0 start-up gate and the dashboard read model (`FleetServer.ts`).

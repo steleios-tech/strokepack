@@ -27,8 +27,3 @@ export interface Plane {
 	readonly planeAngle: number;
 	readonly normal: Vector3;
 }
-
-export interface SeedResult {
-	readonly planes: number;
-	readonly characters: number;
-}

@@ -12,6 +12,20 @@ import { parseWordList, verifySha256 } from "../services/WordListParser.ts";
 const CONFIG_DIR = join(import.meta.dir, "../../config");
 const [mode, a = "", b = "", c] = process.argv.slice(2);
 const deg = (rad: number) => `${((rad * 180) / Math.PI).toFixed(2)}°`;
+const USAGE =
+	"usage: bun run path <from> <to> [maxExpansions]\n" +
+	"       bun run neighbors <word> [limit]\n" +
+	"       both need the word list in data/ (see docs/library-tools.md)\n";
+if (
+	(mode !== "path" && mode !== "neighbors") ||
+	a === "" ||
+	a === "--help" ||
+	a === "-h" ||
+	(mode === "path" && b === "")
+) {
+	process.stderr.write(USAGE);
+	process.exit(2);
+}
 
 try {
 	const config = parseWordListConfig(

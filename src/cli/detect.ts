@@ -8,6 +8,13 @@ import { WordEmbeddingService } from "../services/WordEmbeddingService.ts";
 //        bun run detect --vector <file.json> read a 936-number JSON array
 const MAX_VECTOR_FILE_BYTES = 1_000_000;
 const args = process.argv.slice(2);
+if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
+	process.stderr.write(
+		"usage: bun run detect <word> <language>\n" +
+			"       bun run detect --vector <file.json>   (a 936-number JSON array)\n",
+	);
+	process.exit(2);
+}
 try {
 	const planes = new LanguageSphereService().build(
 		await Bun.file(join(import.meta.dir, "../../config/languages.json")).json(),

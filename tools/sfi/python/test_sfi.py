@@ -100,6 +100,13 @@ class Conformance(unittest.TestCase):
                 with self.assertRaises(SfiError, msg=f"{name} byte {i}"):
                     open_index(bytes(bad), KEY)
 
+
+    def test_default_suite_is_aes_256_ctr_sha384(self) -> None:
+        c = SurfaceCipher(KEY)
+        self.assertEqual(c.suite, "aes-256-ctr-sha384")
+        self.assertEqual((c.hash, c.tag_bytes), ("sha384", 48))
+        # Any other suite stays the caller's choice.
+        self.assertEqual(SurfaceCipher(KEY, "chacha20").suite, "chacha20")
     def test_unknown_suite_and_old_version(self):
         file = bytearray(bytes.fromhex(SUITES["chacha20"]["file"]))
         for sid in (0, 5, 255):
@@ -173,6 +180,21 @@ class Conformance(unittest.TestCase):
         for bad in [b"", b"07" * 31, b"zz" * 32, b"07" * 32 + b"\n\n"]:
             with self.assertRaises(SfiError):
                 parse_key_file(bad)
+
+    def test_shared_key_file_cases(self):
+        # Every reader runs these: ASCII hex in either case decodes;
+        # lookalikes, Unicode digits, a byte order mark or any other byte
+        # are refused.
+        cases = VECTORS["keyFiles"]
+        self.assertGreaterEqual(len(cases), 30)
+        for c in cases:
+            with self.subTest(c["name"]):
+                data = bytes.fromhex(c["file"])
+                if c["key"] is None:
+                    with self.assertRaises(SfiError):
+                        parse_key_file(data)
+                else:
+                    self.assertEqual(parse_key_file(data).hex(), c["key"])
 
 
 if __name__ == "__main__":

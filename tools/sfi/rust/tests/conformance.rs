@@ -1,5 +1,9 @@
 //! Conformance against docs/sfi/vectors.json, for every cipher suite.
 
+// A test crate: failing loudly is how a test reports. clippy.toml allows this
+// inside #[test] functions; this covers the helpers next to them too.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use common::*;

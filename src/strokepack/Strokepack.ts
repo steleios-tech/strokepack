@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { codeFromExit, UpdateError } from "./ExitCodes.ts";
+import { isAbsolute, join } from "node:path";
+import { codeFromExit, EXIT, UpdateError } from "./ExitCodes.ts";
 
 /**
  * What unlocks the packs. A key file (random 256-bit key) is the fast, safe
@@ -10,13 +10,17 @@ import { codeFromExit, UpdateError } from "./ExitCodes.ts";
 export type PackSecret = { keyFile: string } | { passphrase: string };
 
 /**
- * A hash suite: SHA-256 (the default), SHA-384 or SHA-512. A pack's suite
- * is its passphrase key derivation (PBKDF2-HMAC) and delta hash, and a
- * manifest uses its packs' suite.
+ * A hash suite: SHA-384 (the default, and the weakest strokepack accepts
+ * unless minHash lowers it to read older files), SHA-512, or SHA-256 (only
+ * for files made before SHA-384 became the base). A pack's suite is its
+ * passphrase key derivation (PBKDF2-HMAC) and delta hash, and a manifest
+ * uses its packs' suite.
  */
 export type HashName = "sha256" | "sha384" | "sha512";
 /** Weakest first. */
 export const HASHES: readonly HashName[] = ["sha256", "sha384", "sha512"];
+/** strokepack's minimum suite when no --min-hash is given. */
+export const DEFAULT_MIN_HASH: HashName = "sha384";
 
 /** `h` as a hash name; anything else (including `null`) is refused. */
 export function validHash(h: unknown, what = "hash"): HashName {
@@ -35,7 +39,7 @@ export function hashAtLeast(hash: HashName, min: HashName): boolean {
 export interface PackOptions {
 	/** A full pack to store only the difference from. */
 	base?: string;
-	/** The pack's hash suite (default sha256). */
+	/** The pack's hash suite (default sha384). */
 	hash?: HashName;
 	/** Release number written into the (authenticated) header; from 1. */
 	release?: number;
@@ -67,30 +71,43 @@ export interface Unpacked {
 }
 
 export type SignatureStatus = "verified" | "unchecked" | "none";
-/** Ed25519 only, or hybrid Ed25519 + ML-DSA-65 or ML-DSA-87 (post-quantum). */
+/**
+ * Ed25519 only; hybrid Ed25519 + ML-DSA-65 or ML-DSA-87; or ML-DSA-87 alone
+ * (pure, the form CNSA 2.0 specifies).
+ */
 export type SignatureScheme =
 	| "ed25519"
 	| "ed25519+ml-dsa-65"
 	| "ed25519+ml-dsa-87"
+	| "ml-dsa-87"
 	| "none";
 const SCHEMES: readonly SignatureScheme[] = [
 	"ed25519",
 	"ed25519+ml-dsa-65",
 	"ed25519+ml-dsa-87",
+	"ml-dsa-87",
 	"none",
+];
+/** Schemes with an ML-DSA part: a key of one takes only its own scheme. */
+const PQ_SCHEMES: readonly SignatureScheme[] = [
+	"ed25519+ml-dsa-65",
+	"ed25519+ml-dsa-87",
+	"ml-dsa-87",
 ];
 
 /**
  * Whether a device whose verify key has scheme `key` may accept a pack or
- * manifest signed with `signed`: a hybrid key takes only its own scheme
- * (no downgrade, and no ML-DSA half it can't check).
+ * manifest signed with `signed` (the rule strokepack enforces): a
+ * post-quantum key takes only its own scheme (no downgrade, and no ML-DSA
+ * part it can't check); an Ed25519 key can't check a pure ML-DSA-87
+ * signature, which has no Ed25519 part.
  */
 export function schemeAccepted(
 	key: SignatureScheme,
 	signed: SignatureScheme,
 ): boolean {
-	if (key === "ed25519+ml-dsa-65" || key === "ed25519+ml-dsa-87")
-		return signed === key;
+	if (PQ_SCHEMES.includes(key)) return signed === key;
+	if (key === "ed25519") return signed !== "ml-dsa-87";
 	return true;
 }
 
@@ -171,6 +188,77 @@ export interface ManifestUnpacked extends Unpacked {
 	role?: string;
 }
 
+/** Most starts one A/B trial may get (strokepack's limit). */
+export const MAX_SLOT_ATTEMPTS = 10;
+
+export type SlotName = "a" | "b";
+
+/**
+ * slotInstall: every option of unpackWithManifest, plus the slots folder and
+ * how many starts the trial gets (1 to MAX_SLOT_ATTEMPTS; strokepack's
+ * default is 3).
+ */
+export interface SlotInstallOptions extends ManifestUnpackOptions {
+	slots: string;
+	attempts?: number;
+}
+
+export interface SlotInstalled {
+	/** The slot the pack went into: never the committed one. */
+	slot: SlotName;
+	release: number;
+	manifestVersion: number;
+	attempts: number;
+	generation: number;
+}
+
+export interface SlotStarted {
+	/** The verified, unpacked data of the slot that runs. */
+	data: Uint8Array;
+	slot: SlotName;
+	/** True for a trial start; false for the committed slot. */
+	trial: boolean;
+	release: number;
+	generation: number;
+}
+
+export interface SlotInfo {
+	status: "empty" | "installed" | "failed";
+	release: number;
+	manifestVersion: number;
+	/** SHA-384 of the encrypted pack in the slot (hex). */
+	packSha384: string;
+}
+
+/** strokepack slot-status, checked field by field. */
+export interface SlotStatus {
+	generation: number;
+	committed: SlotName | null;
+	/** The committed release: nothing older is ever installed or run. */
+	floor: number;
+	trial: { slot: SlotName; attemptsLeft: number; attemptsUsed: number } | null;
+	slots: { a: SlotInfo; b: SlotInfo };
+}
+
+/** One slot's result in a pre-flight check. */
+export interface SlotCheck {
+	slot: SlotName;
+	release: number;
+	ok: boolean;
+	/** When not ok: the exit-code name of what failed (e.g. auth_failed). */
+	code?: string;
+}
+
+/** strokepack slot-verify: the device's pre-flight check (changes nothing). */
+export interface SlotVerdict {
+	/** A committed slot exists, and it and any trial pass every check. */
+	clean: boolean;
+	generation: number;
+	floor: number;
+	committed: SlotCheck | null;
+	trial: SlotCheck | null;
+}
+
 /** One delegated role: keys (public key files) and the names they cover. */
 export interface TrustRole {
 	name: string;
@@ -190,7 +278,7 @@ export interface TrustRootSpec {
 	roles: readonly TrustRole[];
 	/**
 	 * Key ids, and the weakest suite devices accept under this root
-	 * (default sha256). A newer root may not use a weaker one.
+	 * (default sha384). A newer root may not use a weaker one.
 	 */
 	hash?: HashName;
 }
@@ -375,21 +463,178 @@ export function validPackName(name: unknown): string {
  * Signing keys (files). The build server signs with the private key;
  * devices verify with the public key and then accept only signed packs.
  * `strokepack sign-keygen` makes hybrid Ed25519 + ML-DSA-65 keys
- * (`--ml-dsa-87` for ML-DSA-87): a device with a hybrid public key accepts
- * only packs carrying both signatures, at its own ML-DSA level.
+ * (`--ml-dsa-87` for hybrid ML-DSA-87, `--pure-ml-dsa-87` for ML-DSA-87
+ * alone): a device with a post-quantum public key accepts only packs signed
+ * with exactly its own scheme, every part valid.
  */
 export interface SigningKeys {
 	signKey?: string;
 	verifyKey?: string;
 }
 
+/**
+ * Device binding (see strokepack's `binding` module): a key held by this
+ * one device, so its slot record and state file can't be copied from
+ * another device, and optionally a monotonic counter, so an older copy of
+ * its own files is refused.
+ *
+ * The device key is either `deviceKey`, a key file, or `deviceKeyHelper`,
+ * an absolute path to a program that computes HMAC-SHA-384 with a key kept
+ * in hardware (a TPM HMAC key or a secure element): the key never leaves
+ * the hardware. `counter` is a counter file (only as safe as the storage it
+ * sits on); `counterHelper` is an absolute path to a program that keeps a
+ * hardware counter (TPM, eMMC RPMB, secure element). A device is converted
+ * once with `seal()`.
+ *
+ * `profile` refuses weaker combinations (see strokepack's `profile` module):
+ * "hardware" (production) needs `deviceKeyHelper` and `counterHelper`;
+ * "keyfile" (devices without a TPM) needs any device key and
+ * `counterHelper`; "dev" (the default) takes anything, a counter file
+ * included. `seal()` records the profile in the device's files, so later
+ * runs must meet it even without `profile`.
+ */
+export interface DeviceBinding {
+	deviceKey?: string;
+	deviceKeyHelper?: string;
+	counter?: string;
+	counterHelper?: string;
+	profile?: BindingProfile;
+}
+
+/** Binding profiles, weakest first. */
+export const BINDING_PROFILES = ["dev", "keyfile", "hardware"] as const;
+export type BindingProfile = (typeof BINDING_PROFILES)[number];
+
+/** The rank of a profile (higher is stricter); -1 for anything else. */
+export function profileRank(p: unknown): number {
+	return BINDING_PROFILES.indexOf(p as BindingProfile);
+}
+
+/** What strokepack reports in its `binding` log field. */
+export type BindingMode =
+	| "none"
+	| "device_key"
+	| "device_key+file"
+	| "device_key+helper"
+	| "hardware_key"
+	| "hardware_key+file"
+	| "hardware_key+helper";
+
+/** An absolute path for a helper program (no PATH search). */
+function validHelper(path: unknown, what: string): string {
+	const h = validPath(path, what);
+	if (!isAbsolute(h)) throw new Error(`${what} needs an absolute path`);
+	return h;
+}
+
+/**
+ * A binding, checked: one device key (a file or a hardware helper), at
+ * most one counter kind, and what its profile needs.
+ */
+export function validBinding(b: unknown): DeviceBinding {
+	if (typeof b !== "object" || b === null) {
+		throw new Error("binding must be an object");
+	}
+	const o = b as Record<string, unknown>;
+	for (const k of Object.keys(o)) {
+		if (
+			![
+				"deviceKey",
+				"deviceKeyHelper",
+				"counter",
+				"counterHelper",
+				"profile",
+			].includes(k)
+		) {
+			throw new Error(`unknown binding option ${JSON.stringify(k)}`);
+		}
+	}
+	if ((o.deviceKey === undefined) === (o.deviceKeyHelper === undefined)) {
+		throw new Error("give deviceKey or deviceKeyHelper (one of them)");
+	}
+	const out: DeviceBinding =
+		o.deviceKey !== undefined
+			? { deviceKey: validPath(o.deviceKey, "device key path") }
+			: {
+					deviceKeyHelper: validHelper(
+						o.deviceKeyHelper,
+						"device key helper path",
+					),
+				};
+	if (o.counter !== undefined && o.counterHelper !== undefined) {
+		throw new Error("give counter or counterHelper, not both");
+	}
+	if (o.counter !== undefined) {
+		out.counter = validPath(o.counter, "counter path");
+	}
+	if (o.counterHelper !== undefined) {
+		out.counterHelper = validHelper(o.counterHelper, "counterHelper");
+	}
+	if (o.profile !== undefined) {
+		if (profileRank(o.profile) < 0) {
+			throw new Error("profile must be hardware, keyfile or dev");
+		}
+		const p = o.profile as BindingProfile;
+		if (p !== "dev") {
+			if (out.counterHelper === undefined) {
+				throw new Error(
+					`profile ${p} needs counterHelper (a counter file is for development)`,
+				);
+			}
+			if (p === "hardware" && out.deviceKeyHelper === undefined) {
+				throw new Error("profile hardware needs deviceKeyHelper");
+			}
+		}
+		out.profile = p;
+	}
+	return out;
+}
+
+/** The mode strokepack reports for a binding. */
+export function bindingMode(b: DeviceBinding | undefined): BindingMode {
+	if (b === undefined) return "none";
+	const key = b.deviceKeyHelper !== undefined ? "hardware_key" : "device_key";
+	if (b.counter !== undefined) return `${key}+file`;
+	if (b.counterHelper !== undefined) return `${key}+helper`;
+	return key;
+}
+
+/** What `seal()` did to one file. */
+export interface SealedFile {
+	/** "resealed": moved from the old key file to the hardware key. */
+	result:
+		| "created"
+		| "sealed"
+		| "resealed"
+		| "already sealed"
+		| "profile raised";
+	generation: number;
+}
+
+export interface SealResult {
+	binding: BindingMode;
+	/** The profile the device is sealed at now (never below the declared). */
+	profile: BindingProfile;
+	/** A counter file was created (only `seal` creates one). */
+	counterCreated: boolean;
+	/** A counter file was moved from the old key file to the hardware key. */
+	counterResealed: boolean;
+	state?: SealedFile;
+	slots?: SealedFile;
+}
+
 /** Thin wrapper around the Rust `strokepack` binary. */
 export class StrokepackCli {
+	private readonly binding: DeviceBinding | undefined;
+
 	constructor(
 		private readonly exe: string,
 		private readonly secret: PackSecret,
 		private readonly keys: SigningKeys = {},
-	) {}
+		binding?: DeviceBinding,
+	) {
+		this.binding = binding === undefined ? undefined : validBinding(binding);
+	}
 
 	static defaultExe(repoRoot: string): string {
 		const name = process.platform === "win32" ? "strokepack.exe" : "strokepack";
@@ -552,6 +797,7 @@ export class StrokepackCli {
 			validPackName(opts.name),
 			"--state",
 			validStatePath(opts.state),
+			...this.bindingArgs(),
 		];
 		if (opts.startTime !== undefined) {
 			args.push("--start-time", validStartTime(opts.startTime));
@@ -576,6 +822,7 @@ export class StrokepackCli {
 				: validHash(opts.minHash, "minHash");
 		if (minHash !== undefined) args.push("--min-hash", minHash);
 		const { stdout, stderr } = this.run(args, maxBytes);
+		this.checkBinding(logRecord(stderr, "unpacked"));
 		const report = manifestFromLog(stderr);
 		const hash = checkedHash(stderr, minHash);
 		const { pack, key } = signatureSchemesFromLog(stderr);
@@ -679,10 +926,335 @@ export class StrokepackCli {
 		};
 	}
 
+	/**
+	 * A/B install: every check of unpackWithManifest, then the pack, still
+	 * encrypted, goes into the slot that is not committed and becomes a
+	 * trial. Needs a key-file secret: a slot is re-checked with it at every
+	 * start, and the slot record is authenticated with a key derived from it.
+	 */
+	slotInstall(input: string, opts: SlotInstallOptions): SlotInstalled {
+		if (typeof opts !== "object" || opts === null) {
+			throw new Error("slotInstall needs options");
+		}
+		this.needKeyFile();
+		if ((this.keys.verifyKey === undefined) === (opts.trust === undefined)) {
+			throw new UpdateError(
+				"signature_failed",
+				"a manifest needs a verify key or a trusted root (not both)",
+			);
+		}
+		const args = [
+			"slot-install",
+			validPath(input, "pack path"),
+			"--slots",
+			validPath(opts.slots, "slots folder"),
+			"--manifest",
+			validPath(opts.manifest, "manifest path"),
+			"--name",
+			validPackName(opts.name),
+			"--state",
+			validStatePath(opts.state),
+			...this.bindingArgs(),
+		];
+		if (opts.startTime !== undefined) {
+			args.push("--start-time", validStartTime(opts.startTime));
+		}
+		if (opts.trust !== undefined) {
+			args.push("--trust", validPath(opts.trust, "trusted root path"));
+		}
+		if (opts.attempts !== undefined) {
+			args.push("--attempts", String(validAttempts(opts.attempts)));
+		}
+		const minVersion = validMinimum(
+			opts.minManifestVersion,
+			"minManifestVersion",
+		);
+		if (minVersion > 0) {
+			args.push("--min-manifest-version", String(validRelease(minVersion)));
+		}
+		const minRelease = validMinimum(opts.minRelease, "minRelease");
+		if (minRelease > 0) {
+			args.push("--min-release", String(validRelease(minRelease)));
+		}
+		const minHash =
+			opts.minHash === undefined
+				? undefined
+				: validHash(opts.minHash, "minHash");
+		if (minHash !== undefined) args.push("--min-hash", minHash);
+		const { stderr } = this.run(args, 0);
+		const msg = "slot installed";
+		const rec = logRecord(stderr, msg);
+		this.checkBinding(rec);
+		// strokepack enforces these itself; its report is checked as well,
+		// exactly as for unpackWithManifest.
+		checkedHash(stderr, minHash, msg);
+		const { pack, key } = signatureSchemesFromLog(stderr, msg);
+		if (rec.signature !== "verified" || rec.name !== opts.name) {
+			throw new UpdateError(
+				"signature_failed",
+				"pack not covered by the manifest",
+			);
+		}
+		if (!schemeAccepted(key, pack)) {
+			throw new UpdateError(
+				"signature_failed",
+				"manifest lacks the post-quantum signature this device requires",
+			);
+		}
+		const release = logNumber(stderr, msg, "release");
+		if (release < minRelease) {
+			throw new UpdateError("rollback_refused", "release older than allowed");
+		}
+		return {
+			slot: slotName(rec.slot),
+			release,
+			manifestVersion: logNumber(stderr, msg, "manifest_version"),
+			attempts: logNumber(stderr, msg, "attempts"),
+			generation: logNumber(stderr, msg, "generation"),
+		};
+	}
+
+	/**
+	 * Picks the slot to run (the trial while it has starts, else the
+	 * committed one), re-checks it and returns its data in memory. A trial
+	 * that fails its check falls back to the committed slot; if no slot is
+	 * valid this throws no_valid_slot and nothing is returned.
+	 */
+	slotStart(slots: string, maxBytes: number): SlotStarted {
+		this.needKeyFile();
+		const { stdout, stderr } = this.run(
+			[
+				"slot-start",
+				"-",
+				"--slots",
+				validPath(slots, "slots folder"),
+				...this.bindingArgs(),
+			],
+			maxBytes,
+		);
+		const msg = "slot started";
+		const rec = logRecord(stderr, msg);
+		if (typeof rec.trial !== "boolean") {
+			throw new Error("strokepack did not report trial");
+		}
+		if (logNumber(stderr, msg, "out_bytes") !== stdout.length) {
+			throw new UpdateError("io_error", "slot data was cut short");
+		}
+		return {
+			data: stdout,
+			slot: slotName(rec.slot),
+			trial: rec.trial,
+			release: logNumber(stderr, msg, "release"),
+			generation: logNumber(stderr, msg, "generation"),
+		};
+	}
+
+	/** The trial passed its health check: it becomes the committed slot. */
+	slotCommit(slots: string): { slot: SlotName; floor: number } {
+		this.needKeyFile();
+		const { stderr } = this.run(
+			[
+				"slot-commit",
+				"--slots",
+				validPath(slots, "slots folder"),
+				...this.bindingArgs(),
+			],
+			0,
+		);
+		const msg = "slot committed";
+		return {
+			slot: slotName(logRecord(stderr, msg).slot),
+			floor: logNumber(stderr, msg, "floor"),
+		};
+	}
+
+	/** The trial failed its health check: the committed slot runs next. */
+	slotAbort(slots: string): { slot: SlotName; floor: number } {
+		this.needKeyFile();
+		const { stderr } = this.run(
+			[
+				"slot-abort",
+				"--slots",
+				validPath(slots, "slots folder"),
+				...this.bindingArgs(),
+			],
+			0,
+		);
+		const msg = "slot trial aborted";
+		return {
+			slot: slotName(logRecord(stderr, msg).slot),
+			floor: logNumber(stderr, msg, "floor"),
+		};
+	}
+
+	/** The slot record (authenticated by strokepack), checked field by field. */
+	slotStatus(slots: string): SlotStatus {
+		this.needKeyFile();
+		const { stdout } = this.run(
+			[
+				"slot-status",
+				"--slots",
+				validPath(slots, "slots folder"),
+				...this.bindingArgs(),
+			],
+			64 * 1024,
+		);
+		return slotStatusFromJson(new TextDecoder().decode(stdout));
+	}
+
+	/**
+	 * Pre-flight: re-proves the committed slot and any trial, exactly as a
+	 * start would, without using a start or changing any file. Returns the
+	 * verdict for a clean and an unclean device alike; a record that can't
+	 * be read (damaged, wrong key) throws its code.
+	 */
+	slotVerify(slots: string): SlotVerdict {
+		this.needKeyFile();
+		const { stdout, stderr } = this.run(
+			[
+				"slot-verify",
+				"--slots",
+				validPath(slots, "slots folder"),
+				...this.bindingArgs(),
+			],
+			16 * 1024,
+			[EXIT.no_valid_slot],
+		);
+		const verdict = slotVerdictFromJson(new TextDecoder().decode(stdout));
+		if (logRecord(stderr, "slots verified").clean !== verdict.clean) {
+			throw new Error("strokepack's verdict and log disagree");
+		}
+		return verdict;
+	}
+
+	/**
+	 * Converts this device to its binding once: re-seals the state file and
+	 * the slot record under the device key and sets the counter (creating a
+	 * counter file). A file already sealed is checked and left alone; there
+	 * is no unseal. Sealing the slots needs the key-file secret.
+	 * `fromDeviceKey`, with a hardware binding: the key file the device
+	 * used before; files sealed under it are moved to the hardware key.
+	 */
+	seal(opts: {
+		state?: string;
+		slots?: string;
+		fromDeviceKey?: string;
+	}): SealResult {
+		if (typeof opts !== "object" || opts === null) {
+			throw new Error("seal needs options");
+		}
+		if (this.binding === undefined) {
+			throw new UpdateError("key_missing", "seal needs a device binding");
+		}
+		if (opts.state === undefined && opts.slots === undefined) {
+			throw new Error("seal needs a state file, a slots folder, or both");
+		}
+		const args = ["seal"];
+		if (opts.state !== undefined) {
+			args.push("--state", validStatePath(opts.state));
+		}
+		if (opts.slots !== undefined) {
+			this.needKeyFile();
+			args.push("--slots", validPath(opts.slots, "slots folder"));
+		}
+		args.push(...this.bindingArgs());
+		if (opts.fromDeviceKey !== undefined) {
+			if (this.binding.deviceKeyHelper === undefined) {
+				throw new Error("fromDeviceKey moves a device to a hardware key");
+			}
+			args.push(
+				"--device-key",
+				validPath(opts.fromDeviceKey, "old device key path"),
+			);
+		}
+		const { stderr } = this.run(args, 0);
+		const msg = "device sealed";
+		const rec = logRecord(stderr, msg);
+		this.checkBinding(rec);
+		if (
+			typeof rec.counter_created !== "boolean" ||
+			typeof rec.counter_resealed !== "boolean"
+		) {
+			throw new Error("strokepack did not report its counter");
+		}
+		const file = (key: "state" | "slots"): SealedFile => {
+			const result = rec[key];
+			if (
+				result !== "created" &&
+				result !== "sealed" &&
+				result !== "resealed" &&
+				result !== "already sealed" &&
+				result !== "profile raised"
+			) {
+				throw new Error(`strokepack did not report ${key}`);
+			}
+			return {
+				result,
+				generation: logNumber(stderr, msg, `${key}_generation`),
+			};
+		};
+		const out: SealResult = {
+			binding: bindingMode(this.binding),
+			profile: rec.profile as BindingProfile,
+			counterCreated: rec.counter_created,
+			counterResealed: rec.counter_resealed,
+		};
+		if (opts.state !== undefined) out.state = file("state");
+		if (opts.slots !== undefined) out.slots = file("slots");
+		return out;
+	}
+
+	/** The binding options for strokepack (none without a binding). */
+	private bindingArgs(): string[] {
+		const b = this.binding;
+		if (b === undefined) return [];
+		const args =
+			b.deviceKeyHelper !== undefined
+				? ["--device-key-helper", b.deviceKeyHelper]
+				: ["--device-key", b.deviceKey ?? ""];
+		if (b.counter !== undefined) args.push("--counter", b.counter);
+		if (b.counterHelper !== undefined) {
+			args.push("--counter-helper", b.counterHelper);
+		}
+		if (b.profile !== undefined) args.push("--profile", b.profile);
+		return args;
+	}
+
+	/**
+	 * strokepack's report must name this wrapper's binding, and a profile at
+	 * least as strict as the declared one: fail closed.
+	 */
+	private checkBinding(rec: Record<string, unknown>): void {
+		if (rec.binding !== bindingMode(this.binding)) {
+			throw new UpdateError(
+				"auth_failed",
+				`strokepack reported binding ${JSON.stringify(rec.binding)}, expected ${bindingMode(this.binding)}`,
+			);
+		}
+		const want = this.binding?.profile ?? "dev";
+		if (profileRank(rec.profile) < profileRank(want)) {
+			throw new UpdateError(
+				"auth_failed",
+				`strokepack reported profile ${JSON.stringify(rec.profile)}, expected at least ${want}`,
+			);
+		}
+	}
+
+	private needKeyFile(): void {
+		if (!("keyFile" in this.secret)) {
+			throw new UpdateError(
+				"key_missing",
+				"A/B slots need a key file (a passphrase can't re-check a slot)",
+			);
+		}
+	}
+
 	/** Runs strokepack; `maxOut` > 0 captures stdout up to that many bytes. */
 	private run(
 		args: string[],
 		maxOut: number,
+		/** Exit codes besides 0 whose output is still read (slot-verify). */
+		alsoOk: readonly number[] = [],
 	): { stdout: Uint8Array; stderr: string } {
 		// Every argument a real, non-empty string: a null that slipped past
 		// a method's checks must never reach strokepack as "null".
@@ -712,7 +1284,7 @@ export class StrokepackCli {
 				`strokepack ${args[0]} output is over ${maxOut} bytes`,
 			);
 		}
-		if (result.exitCode !== 0) {
+		if (result.exitCode !== 0 && !alsoOk.includes(result.exitCode ?? -1)) {
 			throw new UpdateError(
 				codeFromExit(result.exitCode),
 				`strokepack ${args[0]} failed: ${lastError(stderr)}`,
@@ -736,6 +1308,11 @@ export class StrokepackCli {
 		delete env.STROKEPACK_KEY_FILE;
 		delete env.STROKEPACK_SIGN_KEY;
 		delete env.STROKEPACK_VERIFY_KEY;
+		// The binding is passed as options only: an inherited device key
+		// must not bind (or fail to bind) a run behind the caller's back.
+		delete env.STROKEPACK_DEVICE_KEY;
+		// STROKEPACK_PROFILE is kept: it is the device image's floor, and it
+		// can only make a run stricter.
 		if ("keyFile" in this.secret) env.STROKEPACK_KEY_FILE = this.secret.keyFile;
 		else env.STROKEPACK_PASSPHRASE = this.secret.passphrase;
 		if (this.keys.signKey !== undefined) {
@@ -805,12 +1382,17 @@ export function hashFromLog(stderr: string, msg = "unpacked"): HashName {
  * The reported suite, checked against `minHash` as well (strokepack
  * enforces it itself; a report below it fails closed).
  */
-function checkedHash(stderr: string, minHash: HashName | undefined): HashName {
-	const hash = hashFromLog(stderr);
-	if (minHash !== undefined && !hashAtLeast(hash, minHash)) {
+function checkedHash(
+	stderr: string,
+	minHash: HashName | undefined,
+	msg = "unpacked",
+): HashName {
+	const hash = hashFromLog(stderr, msg);
+	const floor = minHash ?? DEFAULT_MIN_HASH;
+	if (!hashAtLeast(hash, floor)) {
 		throw new UpdateError(
 			"auth_failed",
-			`hash suite ${hash} is weaker than the required ${minHash}`,
+			`hash suite ${hash} is weaker than the required ${floor}`,
 		);
 	}
 	return hash;
@@ -820,7 +1402,10 @@ function checkedHash(stderr: string, minHash: HashName | undefined): HashName {
  * The pack's signature scheme and the verify key's scheme, from the
  * unpacked log line. Missing or unknown values fail closed.
  */
-export function signatureSchemesFromLog(stderr: string): {
+export function signatureSchemesFromLog(
+	stderr: string,
+	msg = "unpacked",
+): {
 	pack: SignatureScheme;
 	key: SignatureScheme;
 } {
@@ -834,7 +1419,7 @@ export function signatureSchemesFromLog(stderr: string): {
 		if (
 			typeof entry === "object" &&
 			entry !== null &&
-			(entry as { msg?: unknown }).msg === "unpacked"
+			(entry as { msg?: unknown }).msg === msg
 		) {
 			const e = entry as {
 				signature_scheme?: unknown;
@@ -850,6 +1435,193 @@ export function signatureSchemesFromLog(stderr: string): {
 }
 
 /** A whole number (≥ 0) from the first log line with this msg. */
+/** The JSON log line with this msg; fail closed if there is none. */
+function logRecord(stderr: string, msg: string): Record<string, unknown> {
+	for (const line of logLines(stderr)) {
+		let e: unknown;
+		try {
+			e = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (typeof e === "object" && e !== null && !Array.isArray(e)) {
+			const rec = e as Record<string, unknown>;
+			if (rec.msg === msg) return rec;
+		}
+	}
+	throw new Error(`strokepack did not report ${msg}`);
+}
+
+/** --attempts: 1 to MAX_SLOT_ATTEMPTS. */
+export function validAttempts(n: unknown): number {
+	if (
+		typeof n !== "number" ||
+		!Number.isSafeInteger(n) ||
+		n < 1 ||
+		n > MAX_SLOT_ATTEMPTS
+	) {
+		throw new Error(`attempts must be 1 to ${MAX_SLOT_ATTEMPTS}, got ${n}`);
+	}
+	return n;
+}
+
+function slotName(v: unknown): SlotName {
+	if (v === "a" || v === "b") return v;
+	throw new Error(`strokepack reported an unknown slot: ${JSON.stringify(v)}`);
+}
+
+function count(
+	v: unknown,
+	what: string,
+	max = Number.MAX_SAFE_INTEGER,
+): number {
+	if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > max) {
+		throw new Error(`slot status: invalid ${what}`);
+	}
+	return v;
+}
+
+function exactKeys(v: unknown, keys: readonly string[], what: string) {
+	if (typeof v !== "object" || v === null || Array.isArray(v)) {
+		throw new Error(`slot status: ${what} is not an object`);
+	}
+	const got = Object.keys(v).sort();
+	if (got.join() !== [...keys].sort().join()) {
+		throw new Error(`slot status: unexpected fields in ${what}`);
+	}
+	return v as Record<string, unknown>;
+}
+
+function slotInfo(v: unknown, what: string): SlotInfo {
+	const r = exactKeys(
+		v,
+		["status", "release", "manifest_version", "pack_sha384"],
+		what,
+	);
+	if (
+		r.status !== "empty" &&
+		r.status !== "installed" &&
+		r.status !== "failed"
+	) {
+		throw new Error(`slot status: invalid status of ${what}`);
+	}
+	if (
+		typeof r.pack_sha384 !== "string" ||
+		!/^[0-9a-f]{96}$/.test(r.pack_sha384)
+	) {
+		throw new Error(`slot status: invalid hash of ${what}`);
+	}
+	return {
+		status: r.status,
+		release: count(r.release, `release of ${what}`),
+		manifestVersion: count(r.manifest_version, `manifest version of ${what}`),
+		packSha384: r.pack_sha384,
+	};
+}
+
+function slotCheck(v: unknown, what: string): SlotCheck | null {
+	if (v === null) return null;
+	const r = v as Record<string, unknown>;
+	const keys =
+		r.ok === true
+			? ["slot", "release", "ok"]
+			: ["slot", "release", "ok", "code", "error"];
+	exactKeys(v, keys, what);
+	if (typeof r.ok !== "boolean") throw new Error(`slot verdict: bad ${what}`);
+	const check: SlotCheck = {
+		slot: slotName(r.slot),
+		release: count(r.release, `release of ${what}`),
+		ok: r.ok,
+	};
+	if (!r.ok) {
+		if (typeof r.code !== "string" || !/^[a-z_]{1,32}$/.test(r.code)) {
+			throw new Error(`slot verdict: bad code of ${what}`);
+		}
+		check.code = r.code;
+	}
+	return check;
+}
+
+/** Parses `strokepack slot-verify` output; strict, fails closed. */
+export function slotVerdictFromJson(text: string): SlotVerdict {
+	let v: unknown;
+	try {
+		v = JSON.parse(text);
+	} catch {
+		throw new Error("slot verdict is not JSON");
+	}
+	const r = exactKeys(
+		v,
+		["format", "clean", "generation", "floor", "committed", "trial"],
+		"verdict",
+	);
+	if (r.format !== 1 || typeof r.clean !== "boolean") {
+		throw new Error("slot verdict: unknown format");
+	}
+	const verdict: SlotVerdict = {
+		clean: r.clean,
+		generation: count(r.generation, "generation"),
+		floor: count(r.floor, "floor"),
+		committed: slotCheck(r.committed, "committed"),
+		trial: slotCheck(r.trial, "trial"),
+	};
+	const allOk =
+		verdict.committed?.ok === true &&
+		(verdict.trial === null || verdict.trial.ok);
+	if (verdict.clean !== allOk) {
+		throw new Error("slot verdict: clean does not match the checks");
+	}
+	return verdict;
+}
+
+/**
+ * Parses `strokepack slot-status` output. Strict: exactly the known fields,
+ * each of the right type, and the rules a record keeps; anything else fails.
+ */
+export function slotStatusFromJson(text: string): SlotStatus {
+	let v: unknown;
+	try {
+		v = JSON.parse(text);
+	} catch {
+		throw new Error("slot status is not JSON");
+	}
+	const r = exactKeys(
+		v,
+		["format", "generation", "committed", "floor", "trial", "slots"],
+		"record",
+	);
+	if (r.format !== 1) throw new Error("slot status: unknown format");
+	const committed = r.committed === null ? null : slotName(r.committed);
+	let trial: SlotStatus["trial"] = null;
+	if (r.trial !== null) {
+		const t = exactKeys(
+			r.trial,
+			["slot", "attempts_left", "attempts_used"],
+			"trial",
+		);
+		trial = {
+			slot: slotName(t.slot),
+			attemptsLeft: count(t.attempts_left, "attempts", MAX_SLOT_ATTEMPTS),
+			attemptsUsed: count(t.attempts_used, "attempts", MAX_SLOT_ATTEMPTS),
+		};
+		if (trial.slot === committed) {
+			throw new Error("slot status: the trial is the committed slot");
+		}
+	}
+	const slots = exactKeys(r.slots, ["a", "b"], "slots");
+	const status: SlotStatus = {
+		generation: count(r.generation, "generation"),
+		committed,
+		floor: count(r.floor, "floor"),
+		trial,
+		slots: { a: slotInfo(slots.a, "slot a"), b: slotInfo(slots.b, "slot b") },
+	};
+	if ((committed === null) !== (status.floor === 0)) {
+		throw new Error("slot status: floor and committed slot disagree");
+	}
+	return status;
+}
+
 function logNumber(stderr: string, msg: string, field: string): number {
 	for (const line of logLines(stderr)) {
 		let e: unknown;

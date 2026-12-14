@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fleet updates</title>
+<link rel="stylesheet" href="dashboard.css">
+<script src="dashboard.js" defer></script>
+</head>
+<body>
+<header>
+	<h1>Fleet updates</h1>
+	<p id="phase" class="phase" aria-live="polite">Loading…</p>
+</header>
+<main>
+	<section id="alerts" class="alerts" role="alert" aria-live="assertive" hidden></section>
+	<section id="rollouts" aria-label="Rollouts"></section>
+	<section class="panel" aria-labelledby="reports-h">
+		<h2 id="reports-h">Status reports received</h2>
+		<p id="reports-line" class="muted"></p>
+		<table>
+			<thead><tr><th scope="col">Rejected because</th><th scope="col" class="num">Reports</th></tr></thead>
+			<tbody id="rejected"></tbody>
+		</table>
+	</section>
+	<section class="panel" aria-labelledby="sus-h">
+		<h2 id="sus-h">Suspicious devices</h2>
+		<p id="sus-line" class="muted"></p>
+		<table>
+			<thead><tr><th scope="col">Device</th><th scope="col">Flags</th><th scope="col">Rejected for</th><th scope="col" class="num">Rejected</th></tr></thead>
+			<tbody id="suspicious"></tbody>
+		</table>
+	</section>
+	<section class="panel" aria-labelledby="audit-h">
+		<h2 id="audit-h">Audit log</h2>
+		<p id="audit-line"></p>
+		<form id="audit-filter" class="filters">
+			<label>Show
+				<select id="audit-kind">
+					<option value="all">All reports</option>
+					<option value="rejected">Rejected only</option>
+					<option value="accepted">Accepted only</option>
+				</select>
+			</label>
+			<label>Device
+				<input id="audit-device" type="text" placeholder="e.g. edge-042" maxlength="64" pattern="[a-z0-9][a-z0-9\-]{2,63}" autocomplete="off" spellcheck="false">
+			</label>
+			<button type="submit">Filter</button>
+			<button type="button" id="audit-clear">Clear</button>
+			<span id="audit-count" class="muted"></span>
+		</form>
+		<table>
+			<thead><tr><th scope="col">#</th><th scope="col">Time (UTC)</th><th scope="col">Device</th><th scope="col">Result</th><th scope="col">Hash</th></tr></thead>
+			<tbody id="audit"></tbody>
+		</table>
+	</section>
+</main>
+<template id="rollout-t">
+	<article class="panel rollout">
+		<div class="rollout-head">
+			<h2 class="r-label">Release</h2>
+			<span class="badge"></span>
+		</div>
+		<p class="r-waves muted"></p>
+		<div class="tiles"></div>
+		<div class="bar" role="img"></div>
+		<p class="r-recovered muted"></p>
+		<div class="cols">
+			<div>
+				<h3>Why devices failed</h3>
+				<table>
+					<thead><tr><th scope="col">Code</th><th scope="col">Meaning</th><th scope="col" class="num">Devices</th></tr></thead>
+					<tbody class="reasons"></tbody>
+					<tfoot class="reasons-foot"></tfoot>
+				</table>
+			</div>
+			<div>
+				<h3>Every device</h3>
+				<div class="legend"></div>
+				<ul class="grid"></ul>
+			</div>
+		</div>
+	</article>
+</template>
+</body>
+</html>

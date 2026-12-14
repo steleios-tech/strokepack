@@ -100,7 +100,7 @@ SUITE_IDS = {s.name: sid for sid, s in SUITES.items()}
 
 
 class SurfaceCipher:
-    def __init__(self, key: bytes, suite: str = "chacha20") -> None:
+    def __init__(self, key: bytes, suite: str = "aes-256-ctr-sha384") -> None:
         if len(key) != 32:
             raise SfiError("key must be 32 bytes")
         if suite not in SUITE_IDS:

@@ -22,13 +22,30 @@
 //! closed), never treated as a fresh device. It is not a secret MAC: anyone
 //! who can write the device's storage can reset it, as they could replace the
 //! binary itself.
+//!
+//! **Format 3, sealed** (with `--device-key`, see `binding`):
+//!
+//! ```text
+//! "SPD" | 3 | generation u64 | last manifest version u64 | time floor u64
+//!       | profile u8 (0 dev, 1 keyfile, 2 hardware: see `profile`)
+//!       | HMAC-SHA-384 of everything before it, keyed from the device key
+//! ```
+//!
+//! Without the device key nobody can write a sealed file that verifies, so
+//! the state can't be edited or copied from another device. `generation`
+//! goes up on every save; a monotonic counter (`--counter`) then refuses an
+//! older copy of this device's own file. A sealed file is never read as a
+//! plain one, and with a device key a plain file is refused until `seal`
+//! converts it: no silent downgrade either way.
 
 use crate::error::PackError;
 use crate::hash::HashSuite;
 use crate::manifest::{Clock, MIN_PLAUSIBLE_UNIX};
+use crate::profile::Profile;
+use crate::slots::{Authenticator, MacKey};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MAGIC: &[u8; 3] = b"SPD";
 /// The format written, and its checksum.
@@ -38,6 +55,11 @@ pub const STATE_BYTES: usize = 3 + 1 + 8 + 8 + 48;
 /// Format 1 (SHA-256 checksum), read for files earlier builds wrote.
 const FORMAT_1: u8 = 1;
 const STATE_1_BYTES: usize = 3 + 1 + 8 + 8 + 32;
+/// Format 3: sealed with a key derived from the device key.
+pub const SEALED: u8 = 3;
+pub const SEALED_BYTES: usize = 3 + 1 + 8 + 8 + 8 + 1 + 48;
+const SEAL_SALT: &[u8] = b"strokepack/state/v3";
+const SEAL_INFO: &[u8] = b"device state mac";
 /// Start times must be before year 10000 (253,402,300,800 s).
 pub const MAX_START_TIME: u64 = 253_402_300_800;
 
@@ -67,6 +89,11 @@ impl DeviceState {
         let (suite, len) = match b[3] {
             FORMAT => (SUITE, STATE_BYTES),
             FORMAT_1 => (HashSuite::Sha256, STATE_1_BYTES),
+            SEALED => {
+                return Err(bad(
+                    "is sealed to a device key: give --device-key (or STROKEPACK_DEVICE_KEY)",
+                ));
+            }
             _ => return Err(bad("has an unknown format version")),
         };
         if b.len() != len {
@@ -83,6 +110,68 @@ impl DeviceState {
         })
     }
 
+    /// The key that seals state files: HKDF-SHA-384 of the device key, with
+    /// labels of its own.
+    pub fn seal_key(device_key: &[u8; 32]) -> MacKey {
+        MacKey::derive_for(SEAL_SALT, device_key, SEAL_INFO)
+    }
+
+    pub fn to_sealed_bytes(
+        self,
+        generation: u64,
+        profile: Profile,
+        key: &dyn Authenticator,
+    ) -> Result<Vec<u8>, PackError> {
+        let mut out = Vec::with_capacity(SEALED_BYTES);
+        out.extend_from_slice(MAGIC);
+        out.push(SEALED);
+        out.extend_from_slice(&generation.to_be_bytes());
+        out.extend_from_slice(&self.manifest_version.to_be_bytes());
+        out.extend_from_slice(&self.time_floor.to_be_bytes());
+        out.push(profile.byte());
+        let tag = key.tag(&out)?;
+        out.extend_from_slice(&tag);
+        Ok(out)
+    }
+
+    /// A sealed file: the MAC is checked first, in constant time. A plain
+    /// (format 1 or 2) file is refused: `seal` converts it once. Returns the
+    /// state, its generation and the profile it was sealed at.
+    pub fn from_sealed_bytes(
+        b: &[u8],
+        key: &dyn Authenticator,
+    ) -> Result<(Self, u64, Profile), PackError> {
+        let bad = |why: &str| PackError::Format(format!("device state file {why}"));
+        if b.len() < 4 || &b[..3] != MAGIC {
+            return Err(bad("is not a strokepack device state"));
+        }
+        if b[3] == FORMAT || b[3] == FORMAT_1 {
+            return Err(bad(
+                "is not sealed, but a device key was given: run `strokepack seal` once",
+            ));
+        }
+        if b[3] != SEALED {
+            return Err(bad("has an unknown format version"));
+        }
+        if b.len() != SEALED_BYTES {
+            return Err(bad("has the wrong length"));
+        }
+        let (body, tag) = b.split_at(SEALED_BYTES - 48);
+        if !key.check(body, tag)? {
+            return Err(bad("does not verify (another device's, or changed)"));
+        }
+        let u64_at = |i: usize| u64::from_be_bytes(b[i..i + 8].try_into().expect("8 bytes"));
+        let profile = Profile::from_byte(b[28]).ok_or_else(|| bad("has an unknown profile"))?;
+        Ok((
+            Self {
+                manifest_version: u64_at(12),
+                time_floor: u64_at(20),
+            },
+            u64_at(4),
+            profile,
+        ))
+    }
+
     /// Missing file = a fresh device; anything unreadable or damaged fails.
     pub fn load(path: &Path) -> Result<Self, PackError> {
         match fs::read(path) {
@@ -92,15 +181,10 @@ impl DeviceState {
         }
     }
 
-    /// Temp file + rename: a crash leaves the old state or the new, never half.
+    /// Temp file, flushed to the disk, then renamed: a crash or power loss
+    /// leaves the old state or the new, never half.
     pub fn save(self, path: &Path) -> Result<(), PackError> {
-        let mut tmp = PathBuf::from(path);
-        tmp.set_extension(format!("tmp{}", std::process::id()));
-        fs::write(&tmp, self.to_bytes())?;
-        fs::rename(&tmp, path).inspect_err(|_| {
-            let _ = fs::remove_file(&tmp);
-        })?;
-        Ok(())
+        crate::slots::write_durable(path, &self.to_bytes())
     }
 
     /// The state after accepting a manifest at time `now`: never lower in

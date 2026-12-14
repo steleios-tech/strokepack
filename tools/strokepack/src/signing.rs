@@ -1,6 +1,6 @@
-//! Pack signatures: Ed25519, or hybrid Ed25519 + ML-DSA-65 (the default), or
-//! hybrid Ed25519 + ML-DSA-87 (NIST category 5, for fleets that need it,
-//! such as CNSA 2.0).
+//! Pack signatures: Ed25519, hybrid Ed25519 + ML-DSA-65 (the default),
+//! hybrid Ed25519 + ML-DSA-87 (NIST category 5), or ML-DSA-87 alone (pure
+//! ML-DSA-87, the form CNSA 2.0 specifies).
 //!
 //! Encryption keys are shared: every device that can unpack can also make a
 //! pack that unpacks. A signature splits those powers. Only the build server
@@ -13,7 +13,8 @@
 //! young, so Ed25519 stays as a second, well-studied lock. A hybrid pack
 //! carries both signatures over the same bytes and a hybrid verify key
 //! accepts it only when **both** are valid: forging an update needs breaking
-//! both algorithms.
+//! both algorithms. Pure ML-DSA-87 drops the Ed25519 half: for fleets that
+//! must use CNSA 2.0 algorithms only.
 //!
 //! Key files:
 //!  - Ed25519 only (unchanged format): 64 hex characters plus an optional
@@ -31,21 +32,36 @@
 //!   (or ml-dsa-87 <64 hex seed>   ml-dsa-87 <5184 hex public key>)
 //! ```
 //!
+//!  - Pure ML-DSA-87: two labelled lines under their own header, so a
+//!    hybrid file that lost its Ed25519 line is refused, never read as a
+//!    pure key:
+//!
+//! ```text
+//! strokepack pq-sign-key v1     strokepack pq-verify-key v1
+//! ml-dsa-87 <64 hex seed>       ml-dsa-87 <5184 hex public key>
+//! ```
+//!
 //! Rules a device follows (fail closed; proved in `formal/Formal/Schemes.lean`):
-//!  - hybrid key + pack of the same scheme: both signatures must verify;
-//!  - hybrid key + any other scheme: refused. An Ed25519-only pack is a
-//!    downgrade; an ML-DSA-65 pack is refused by an ML-DSA-87 key (a
+//!  - post-quantum key (hybrid or pure) + pack of the same scheme: every
+//!    signature it carries must verify;
+//!  - post-quantum key + any other scheme: refused. An Ed25519-only pack is
+//!    a downgrade; an ML-DSA-65 pack is refused by an ML-DSA-87 key (a
 //!    downgrade too), and an ML-DSA-87 pack by an ML-DSA-65 key (its
-//!    ML-DSA half could not be checked);
+//!    ML-DSA half could not be checked); a pure ML-DSA-87 key refuses
+//!    hybrid packs (they are not CNSA 2.0 only), and a hybrid key refuses
+//!    pure packs (they lack the Ed25519 half it requires);
 //!  - Ed25519 key + hybrid pack (either level): the Ed25519 signature is
 //!    checked, so devices can move to hybrid keys one at a time after the
-//!    build server has.
+//!    build server has. An Ed25519 key refuses a pure ML-DSA-87 pack: there
+//!    is nothing it can check.
 
 use crate::cipher::random_bytes;
 use crate::error::PackError;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use ml_dsa::common::getrandom::SysRng;
-use ml_dsa::{B32, EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, MlDsa65, MlDsa87};
+use ml_dsa::{
+    B32, EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, MlDsa65, MlDsa87, MlDsaParams,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 pub const ED25519_SIG_BYTES: usize = 64;
@@ -72,12 +88,16 @@ pub const ML_DSA_ROOT_CONTEXT: &[u8] = b"strokepack/root/v1";
 pub const HYBRID_PUBLIC_BYTES: usize = 32 + ML_DSA_PUBLIC_BYTES;
 /// The same with ML-DSA-87: Ed25519 32 | ML-DSA-87 2592.
 pub const HYBRID_87_PUBLIC_BYTES: usize = 32 + ML_DSA_87_PUBLIC_BYTES;
+/// A pure ML-DSA-87 verify key as raw bytes: the ML-DSA-87 key alone.
+pub const PURE_87_PUBLIC_BYTES: usize = ML_DSA_87_PUBLIC_BYTES;
 /// Largest signing or verify key file read (a hybrid public file is at most
 /// ~5.3 KB).
 pub const MAX_SIGN_KEY_FILE_BYTES: usize = 8192;
 
 const SIGN_HEADER: &str = "strokepack sign-key v1";
 const VERIFY_HEADER: &str = "strokepack verify-key v1";
+const PURE_SIGN_HEADER: &str = "strokepack pq-sign-key v1";
+const PURE_VERIFY_HEADER: &str = "strokepack pq-verify-key v1";
 
 /// Which signatures a pack carries, or a key makes or requires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,38 +107,65 @@ pub enum Scheme {
     Hybrid,
     /// Ed25519 + ML-DSA-87 (NIST category 5).
     Hybrid87,
+    /// ML-DSA-87 alone (NIST category 5, CNSA 2.0 algorithms only).
+    MlDsa87,
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 3] = [Scheme::Ed25519, Scheme::Hybrid, Scheme::Hybrid87];
+    pub const ALL: [Scheme; 4] = [
+        Scheme::Ed25519,
+        Scheme::Hybrid,
+        Scheme::Hybrid87,
+        Scheme::MlDsa87,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Scheme::Ed25519 => "ed25519",
             Scheme::Hybrid => "ed25519+ml-dsa-65",
             Scheme::Hybrid87 => "ed25519+ml-dsa-87",
+            Scheme::MlDsa87 => "ml-dsa-87",
         }
     }
 
-    /// Every scheme's signature has a different length (64, 3373, 4691),
-    /// so a length never fits two schemes.
+    /// Every scheme's signature has a different length (64, 3373, 4691,
+    /// 4627), so a length never fits two schemes.
     pub fn signature_bytes(self) -> usize {
         match self {
             Scheme::Ed25519 => ED25519_SIG_BYTES,
             Scheme::Hybrid => HYBRID_SIG_BYTES,
             Scheme::Hybrid87 => HYBRID_87_SIG_BYTES,
+            Scheme::MlDsa87 => ML_DSA_87_SIG_BYTES,
         }
     }
 
-    pub fn is_hybrid(self) -> bool {
+    /// Whether the signature has an Ed25519 part.
+    pub fn has_ed(self) -> bool {
+        self != Scheme::MlDsa87
+    }
+
+    /// Whether the signature has an ML-DSA part (hybrid or pure).
+    pub fn is_post_quantum(self) -> bool {
         self != Scheme::Ed25519
     }
 
-    /// The hybrid scheme whose signature is `len` bytes long, if any.
-    pub fn hybrid_from_signature_len(len: usize) -> Option<Scheme> {
-        [Scheme::Hybrid, Scheme::Hybrid87]
+    /// The post-quantum scheme whose signature is `len` bytes long, if any.
+    pub fn pq_from_signature_len(len: usize) -> Option<Scheme> {
+        [Scheme::Hybrid, Scheme::Hybrid87, Scheme::MlDsa87]
             .into_iter()
             .find(|s| s.signature_bytes() == len)
+    }
+
+    /// The post-quantum scheme whose raw public key is `len` bytes long.
+    pub fn pq_from_public_len(len: usize) -> Option<Scheme> {
+        [Scheme::Hybrid, Scheme::Hybrid87, Scheme::MlDsa87]
+            .into_iter()
+            .find(|s| s.raw_public_bytes() == Some(len))
+    }
+
+    /// Whether the ML-DSA part is ML-DSA-87.
+    fn level_87(self) -> bool {
+        matches!(self, Scheme::Hybrid87 | Scheme::MlDsa87)
     }
 
     /// The key-file label of the ML-DSA line.
@@ -126,26 +173,30 @@ impl Scheme {
         match self {
             Scheme::Ed25519 => None,
             Scheme::Hybrid => Some("ml-dsa-65"),
-            Scheme::Hybrid87 => Some("ml-dsa-87"),
+            Scheme::Hybrid87 | Scheme::MlDsa87 => Some("ml-dsa-87"),
         }
     }
 
-    /// Raw hybrid public key length (trust roots).
-    pub fn hybrid_public_bytes(self) -> Option<usize> {
+    /// Raw public key length (trust roots); `None` for Ed25519, which trust
+    /// roots don't take.
+    pub fn raw_public_bytes(self) -> Option<usize> {
         match self {
             Scheme::Ed25519 => None,
             Scheme::Hybrid => Some(HYBRID_PUBLIC_BYTES),
             Scheme::Hybrid87 => Some(HYBRID_87_PUBLIC_BYTES),
+            Scheme::MlDsa87 => Some(PURE_87_PUBLIC_BYTES),
         }
     }
 
     /// Whether a device holding a key of scheme `self` may accept a
-    /// signature of scheme `signed`, given which halves verified. The rule
-    /// modelled in `formal/Formal/Schemes.lean` (`accepts`).
+    /// signature of scheme `signed`, given which parts verified (`ed_ok`:
+    /// the signature has an Ed25519 part and it verified; `pq_ok`: the
+    /// ML-DSA part verified). The rule modelled in
+    /// `formal/Formal/Schemes.lean` (`accepts`).
     pub fn accepts(self, signed: Scheme, ed_ok: bool, pq_ok: bool) -> bool {
         match self {
-            Scheme::Ed25519 => ed_ok,
-            key => signed == key && ed_ok && pq_ok,
+            Scheme::Ed25519 => signed.has_ed() && ed_ok,
+            key => signed == key && (ed_ok || !key.has_ed()) && pq_ok,
         }
     }
 }
@@ -212,33 +263,63 @@ fn parse_hex32(text: &[u8], what: &str) -> Result<Zeroizing<[u8; 32]>, PackError
     Ok(out)
 }
 
-/// A labelled hybrid file: exactly the header, `ed25519 <hex>` and
-/// `ml-dsa-65 <hex>` or `ml-dsa-87 <hex>`, each line ending in LF or CRLF
-/// (the last may have no ending). Returns the two hex fields and the scheme
-/// the label names.
-fn parse_labelled<'a>(
-    text: &'a [u8],
-    header: &str,
-    what: &str,
-) -> Result<(&'a [u8], &'a [u8], Scheme), PackError> {
-    let bad = || key_error(what, "is not a valid hybrid key file");
+/// A labelled key file, split into lines: each ends in LF or CRLF (the last
+/// may have no ending), and no line holds a lone CR.
+fn labelled_lines<'a>(text: &'a [u8], what: &str) -> Result<Vec<&'a [u8]>, PackError> {
     let body = text.strip_suffix(b"\n").unwrap_or(text);
     let lines: Vec<&[u8]> = body
         .split(|&b| b == b'\n')
         .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
         .collect();
-    if lines.len() != 3 || lines[0] != header.as_bytes() || lines.iter().any(|l| l.contains(&b'\r'))
-    {
+    if lines.iter().any(|l| l.contains(&b'\r')) {
+        return Err(key_error(what, "is not a valid key file"));
+    }
+    Ok(lines)
+}
+
+/// The fields of a labelled key file.
+struct KeyFields<'a> {
+    /// Ed25519 hex (hybrid files only).
+    ed: Option<&'a [u8]>,
+    /// ML-DSA hex.
+    pq: &'a [u8],
+    scheme: Scheme,
+}
+
+/// A labelled file's fields. Hybrid: exactly `hybrid_header`, `ed25519 <hex>` and
+/// `ml-dsa-65 <hex>` or `ml-dsa-87 <hex>`. Pure: exactly `pure_header` and
+/// `ml-dsa-87 <hex>`.
+fn parse_labelled<'a>(
+    text: &'a [u8],
+    hybrid_header: &str,
+    pure_header: &str,
+    what: &str,
+) -> Result<KeyFields<'a>, PackError> {
+    let bad = || key_error(what, "is not a valid key file");
+    let lines = labelled_lines(text, what)?;
+    let field = |line: &'a [u8], label: &str| {
+        line.strip_prefix(label.as_bytes())
+            .and_then(|rest| rest.strip_prefix(b" "))
+    };
+    if lines.len() == 2 && lines[0] == pure_header.as_bytes() {
+        let pq = field(lines[1], "ml-dsa-87").ok_or_else(bad)?;
+        return Ok(KeyFields {
+            ed: None,
+            pq,
+            scheme: Scheme::MlDsa87,
+        });
+    }
+    if lines.len() != 3 || lines[0] != hybrid_header.as_bytes() {
         return Err(bad());
     }
-    let ed = lines[1].strip_prefix(b"ed25519 ").ok_or_else(bad)?;
+    let ed = field(lines[1], "ed25519").ok_or_else(bad)?;
     for scheme in [Scheme::Hybrid, Scheme::Hybrid87] {
-        let label = scheme.pq_label().expect("hybrid");
-        if let Some(pq) = lines[2]
-            .strip_prefix(label.as_bytes())
-            .and_then(|rest| rest.strip_prefix(b" "))
-        {
-            return Ok((ed, pq, scheme));
+        if let Some(pq) = field(lines[2], scheme.pq_label().expect("hybrid")) {
+            return Ok(KeyFields {
+                ed: Some(ed),
+                pq,
+                scheme,
+            });
         }
     }
     Err(bad())
@@ -250,6 +331,44 @@ fn is_labelled(text: &[u8]) -> bool {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// ML-DSA operations, written once for any parameter set (ML-DSA-65 and
+/// ML-DSA-87 alike); the enums below only pick the level.
+mod pq {
+    use super::*;
+
+    /// Decodes a raw public key (wrong length: `None`).
+    pub(super) fn decode_key<P: MlDsaParams>(bytes: &[u8]) -> Option<ml_dsa::VerifyingKey<P>> {
+        EncodedVerifyingKey::<P>::try_from(bytes)
+            .ok()
+            .map(|e| ml_dsa::VerifyingKey::<P>::decode(&e))
+    }
+
+    /// Checks a raw signature with `context`. A signature of the wrong
+    /// length or encoding never verifies.
+    pub(super) fn verify<P: MlDsaParams>(
+        key: &ml_dsa::VerifyingKey<P>,
+        message: &[u8],
+        context: &[u8],
+        sig: &[u8],
+    ) -> bool {
+        EncodedSignature::<P>::try_from(sig)
+            .ok()
+            .and_then(|enc| ml_dsa::Signature::<P>::decode(&enc))
+            .is_some_and(|s| key.verify_with_context(message, context, &s))
+    }
+
+    /// Hedged (randomized) FIPS 204 signing with `context`.
+    pub(super) fn sign<P: MlDsaParams>(
+        key: &ExpandedSigningKey<P>,
+        message: &[u8],
+        context: &[u8],
+    ) -> Result<Vec<u8>, PackError> {
+        key.sign_randomized(message, context, &mut SysRng)
+            .map(|s| s.encode().to_vec())
+            .map_err(|_| PackError::Signature("ML-DSA signing failed".into()))
+    }
 }
 
 /// An expanded ML-DSA signing key of either level.
@@ -266,11 +385,8 @@ enum PqVerify {
 }
 
 impl PqVerify {
-    fn scheme(&self) -> Scheme {
-        match self {
-            PqVerify::L65(_) => Scheme::Hybrid,
-            PqVerify::L87(_) => Scheme::Hybrid87,
-        }
+    fn level_87(&self) -> bool {
+        matches!(self, PqVerify::L87(_))
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -280,16 +396,13 @@ impl PqVerify {
         }
     }
 
-    /// Decodes raw public-key bytes for `scheme` (wrong length: `None`).
-    fn decode(scheme: Scheme, bytes: &[u8]) -> Option<PqVerify> {
-        match scheme {
-            Scheme::Ed25519 => None,
-            Scheme::Hybrid => EncodedVerifyingKey::<MlDsa65>::try_from(bytes)
-                .ok()
-                .map(|e| PqVerify::L65(Box::new(ml_dsa::VerifyingKey::<MlDsa65>::decode(&e)))),
-            Scheme::Hybrid87 => EncodedVerifyingKey::<MlDsa87>::try_from(bytes)
-                .ok()
-                .map(|e| PqVerify::L87(Box::new(ml_dsa::VerifyingKey::<MlDsa87>::decode(&e)))),
+    /// Decodes a raw ML-DSA public key of the given level (wrong length:
+    /// `None`).
+    fn decode(level_87: bool, bytes: &[u8]) -> Option<PqVerify> {
+        if level_87 {
+            pq::decode_key::<MlDsa87>(bytes).map(|k| PqVerify::L87(Box::new(k)))
+        } else {
+            pq::decode_key::<MlDsa65>(bytes).map(|k| PqVerify::L65(Box::new(k)))
         }
     }
 
@@ -297,15 +410,21 @@ impl PqVerify {
     /// of the wrong length or encoding never verifies.
     fn verify(&self, message: &[u8], context: &[u8], sig: &[u8]) -> bool {
         match self {
-            PqVerify::L65(k) => EncodedSignature::<MlDsa65>::try_from(sig)
-                .ok()
-                .and_then(|enc| ml_dsa::Signature::<MlDsa65>::decode(&enc))
-                .is_some_and(|s| k.verify_with_context(message, context, &s)),
-            PqVerify::L87(k) => EncodedSignature::<MlDsa87>::try_from(sig)
-                .ok()
-                .and_then(|enc| ml_dsa::Signature::<MlDsa87>::decode(&enc))
-                .is_some_and(|s| k.verify_with_context(message, context, &s)),
+            PqVerify::L65(k) => pq::verify(k, message, context, sig),
+            PqVerify::L87(k) => pq::verify(k, message, context, sig),
         }
+    }
+}
+
+/// The scheme of a key with the given parts. `None`: no part at all, which
+/// no constructor makes.
+fn scheme_of(has_ed: bool, pq_level_87: Option<bool>) -> Scheme {
+    match (has_ed, pq_level_87) {
+        (true, None) => Scheme::Ed25519,
+        (true, Some(false)) => Scheme::Hybrid,
+        (true, Some(true)) => Scheme::Hybrid87,
+        (false, Some(true)) => Scheme::MlDsa87,
+        (false, _) => unreachable!("a key has an Ed25519 part or an ML-DSA-87 part"),
     }
 }
 
@@ -317,11 +436,8 @@ struct PqSigner {
 }
 
 impl PqSigner {
-    fn scheme(&self) -> Scheme {
-        match self.key {
-            PqExpanded::L65(_) => Scheme::Hybrid,
-            PqExpanded::L87(_) => Scheme::Hybrid87,
-        }
+    fn level_87(&self) -> bool {
+        matches!(self.key, PqExpanded::L87(_))
     }
 
     fn verify_key(&self) -> PqVerify {
@@ -333,19 +449,10 @@ impl PqSigner {
 
     /// Hedged (randomized) FIPS 204 signing with `context`.
     fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, PackError> {
-        let fail = |_| PackError::Signature("ML-DSA signing failed".into());
-        Ok(match &self.key {
-            PqExpanded::L65(k) => k
-                .sign_randomized(message, context, &mut SysRng)
-                .map_err(fail)?
-                .encode()
-                .to_vec(),
-            PqExpanded::L87(k) => k
-                .sign_randomized(message, context, &mut SysRng)
-                .map_err(fail)?
-                .encode()
-                .to_vec(),
-        })
+        match &self.key {
+            PqExpanded::L65(k) => pq::sign(k, message, context),
+            PqExpanded::L87(k) => pq::sign(k, message, context),
+        }
     }
 }
 
@@ -355,20 +462,26 @@ impl Drop for PqSigner {
     }
 }
 
-/// The private key: lives only on the build server.
+/// The private key: lives only on the build server. It has an Ed25519
+/// part, an ML-DSA part, or both (the scheme says which).
 pub struct SignKey {
-    ed: SigningKey,
+    ed: Option<SigningKey>,
     pq: Option<Box<PqSigner>>,
 }
 
 impl SignKey {
-    /// A new random key: hybrid, or Ed25519 only for fleets whose devices
-    /// cannot take hybrid verify keys yet.
+    /// A new random key of `scheme`.
     pub fn generate(scheme: Scheme) -> Result<SignKey, PackError> {
-        let ed = SigningKey::from_bytes(&Zeroizing::new(random_bytes::<32>()?));
-        let pq = if scheme.is_hybrid() {
+        let ed = if scheme.has_ed() {
+            Some(SigningKey::from_bytes(&Zeroizing::new(
+                random_bytes::<32>()?
+            )))
+        } else {
+            None
+        };
+        let pq = if scheme.is_post_quantum() {
             Some(Self::pq_from_seed(
-                scheme,
+                scheme.level_87(),
                 &Zeroizing::new(random_bytes::<32>()?),
             ))
         } else {
@@ -377,9 +490,9 @@ impl SignKey {
         Ok(SignKey { ed, pq })
     }
 
-    fn pq_from_seed(scheme: Scheme, seed: &[u8; 32]) -> Box<PqSigner> {
+    fn pq_from_seed(level_87: bool, seed: &[u8; 32]) -> Box<PqSigner> {
         let seed = B32::from(*seed);
-        let key = if scheme == Scheme::Hybrid87 {
+        let key = if level_87 {
             PqExpanded::L87(Box::new(ExpandedSigningKey::<MlDsa87>::from_seed(&seed)))
         } else {
             PqExpanded::L65(Box::new(ExpandedSigningKey::<MlDsa65>::from_seed(&seed)))
@@ -391,49 +504,66 @@ impl SignKey {
         const WHAT: &str = "signing key file";
         if !is_labelled(text) {
             return Ok(SignKey {
-                ed: SigningKey::from_bytes(&*parse_hex32(text, WHAT)?),
+                ed: Some(SigningKey::from_bytes(&*parse_hex32(text, WHAT)?)),
                 pq: None,
             });
         }
-        let (ed_hex, pq_hex, scheme) = parse_labelled(text, SIGN_HEADER, WHAT)?;
-        let mut ed = Zeroizing::new([0u8; 32]);
-        decode_hex(ed_hex, ed.as_mut(), WHAT)?;
+        let KeyFields {
+            ed: ed_hex,
+            pq: pq_hex,
+            scheme,
+        } = parse_labelled(text, SIGN_HEADER, PURE_SIGN_HEADER, WHAT)?;
+        let ed = match ed_hex {
+            Some(h) => {
+                let mut ed = Zeroizing::new([0u8; 32]);
+                decode_hex(h, ed.as_mut(), WHAT)?;
+                Some(SigningKey::from_bytes(&ed))
+            }
+            None => None,
+        };
         let mut pq = Zeroizing::new([0u8; 32]);
         decode_hex(pq_hex, pq.as_mut(), WHAT)?;
         Ok(SignKey {
-            ed: SigningKey::from_bytes(&ed),
-            pq: Some(Self::pq_from_seed(scheme, &pq)),
+            ed,
+            pq: Some(Self::pq_from_seed(scheme.level_87(), &pq)),
         })
     }
 
     pub fn to_key_file(&self) -> Zeroizing<String> {
-        Zeroizing::new(match &self.pq {
-            None => format!("{}\n", hex(&self.ed.to_bytes())),
-            Some(pq) => format!(
+        let label = self.scheme().pq_label();
+        Zeroizing::new(match (&self.ed, &self.pq) {
+            (Some(ed), None) => format!("{}\n", hex(&ed.to_bytes())),
+            (Some(ed), Some(pq)) => format!(
                 "{SIGN_HEADER}\ned25519 {}\n{} {}\n",
-                hex(&self.ed.to_bytes()),
-                pq.scheme().pq_label().expect("hybrid"),
+                hex(&ed.to_bytes()),
+                label.expect("post-quantum"),
                 hex(&pq.seed)
             ),
+            (None, Some(pq)) => format!(
+                "{PURE_SIGN_HEADER}\n{} {}\n",
+                label.expect("post-quantum"),
+                hex(&pq.seed)
+            ),
+            (None, None) => unreachable!("a key has at least one part"),
         })
     }
 
     pub fn scheme(&self) -> Scheme {
-        self.pq.as_ref().map_or(Scheme::Ed25519, |p| p.scheme())
+        scheme_of(self.ed.is_some(), self.pq.as_ref().map(|p| p.level_87()))
     }
 
     pub fn verify_key(&self) -> VerifyKey {
         VerifyKey {
-            ed: self.ed.verifying_key(),
+            ed: self.ed.as_ref().map(SigningKey::verifying_key),
             pq: self.pq.as_ref().map(|p| p.verify_key()),
         }
     }
 
-    /// The Ed25519 signature, then (hybrid) the ML-DSA signature, both
-    /// over `message`. ML-DSA signing is hedged (FIPS 204 randomized
-    /// signing): fresh randomness each time, mixed with the key, which
-    /// resists fault and side-channel attacks better than the deterministic
-    /// variant.
+    /// The Ed25519 signature (if the key has that part), then the ML-DSA
+    /// signature (if it has that part), both over `message`. ML-DSA signing
+    /// is hedged (FIPS 204 randomized signing): fresh randomness each time,
+    /// mixed with the key, which resists fault and side-channel attacks
+    /// better than the deterministic variant.
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, PackError> {
         self.sign_for(message, Purpose::Pack)
     }
@@ -441,7 +571,9 @@ impl SignKey {
     /// Like `sign`, for the given purpose (its ML-DSA context string).
     pub fn sign_for(&self, message: &[u8], purpose: Purpose) -> Result<Vec<u8>, PackError> {
         let mut out = Vec::with_capacity(self.scheme().signature_bytes());
-        out.extend_from_slice(&self.ed.sign(message).to_bytes());
+        if let Some(ed) = &self.ed {
+            out.extend_from_slice(&ed.sign(message).to_bytes());
+        }
         if let Some(pq) = &self.pq {
             out.extend_from_slice(&pq.sign(message, purpose.context())?);
         }
@@ -452,90 +584,122 @@ impl SignKey {
 /// The public key: safe to put on every device.
 #[derive(Clone)]
 pub struct VerifyKey {
-    ed: VerifyingKey,
+    ed: Option<VerifyingKey>,
     pq: Option<PqVerify>,
 }
 
+/// An Ed25519 public key, refusing bytes that are not a valid curve point
+/// and weak (small-order) keys, for which forged signatures would verify.
+fn ed_public(bytes: &[u8; 32], what: &str) -> Result<VerifyingKey, PackError> {
+    let ed = VerifyingKey::from_bytes(bytes).map_err(|_| key_error(what, "is not a valid key"))?;
+    if ed.is_weak() {
+        return Err(key_error(what, "holds a weak key"));
+    }
+    Ok(ed)
+}
+
 impl VerifyKey {
-    /// Refuses bytes that are not a valid curve point, and weak (small-order)
-    /// Ed25519 keys, for which forged signatures would verify.
     pub fn from_key_file(text: &[u8]) -> Result<VerifyKey, PackError> {
         const WHAT: &str = "verify key file";
-        let (ed_bytes, pq) = if is_labelled(text) {
-            let (ed_hex, pq_hex, scheme) = parse_labelled(text, VERIFY_HEADER, WHAT)?;
-            let mut ed = [0u8; 32];
-            decode_hex(ed_hex, &mut ed, WHAT)?;
-            let pq_len = scheme.hybrid_public_bytes().expect("hybrid") - 32;
-            let mut pq = vec![0u8; pq_len];
-            decode_hex(pq_hex, &mut pq, WHAT)?;
-            let pq = PqVerify::decode(scheme, &pq)
-                .ok_or_else(|| key_error(WHAT, "has a wrong-size ML-DSA key"))?;
-            (ed, Some(pq))
-        } else {
-            (*parse_hex32(text, WHAT)?, None)
-        };
-        let ed = VerifyingKey::from_bytes(&ed_bytes)
-            .map_err(|_| key_error(WHAT, "is not a valid key"))?;
-        if ed.is_weak() {
-            return Err(key_error(WHAT, "holds a weak key"));
+        if !is_labelled(text) {
+            return Ok(VerifyKey {
+                ed: Some(ed_public(&*parse_hex32(text, WHAT)?, WHAT)?),
+                pq: None,
+            });
         }
-        Ok(VerifyKey { ed, pq })
+        let KeyFields {
+            ed: ed_hex,
+            pq: pq_hex,
+            scheme,
+        } = parse_labelled(text, VERIFY_HEADER, PURE_VERIFY_HEADER, WHAT)?;
+        let ed = match ed_hex {
+            Some(h) => {
+                let mut ed = [0u8; 32];
+                decode_hex(h, &mut ed, WHAT)?;
+                Some(ed_public(&ed, WHAT)?)
+            }
+            None => None,
+        };
+        let pq_len = if scheme.level_87() {
+            ML_DSA_87_PUBLIC_BYTES
+        } else {
+            ML_DSA_PUBLIC_BYTES
+        };
+        let mut pq = vec![0u8; pq_len];
+        decode_hex(pq_hex, &mut pq, WHAT)?;
+        let pq = PqVerify::decode(scheme.level_87(), &pq)
+            .ok_or_else(|| key_error(WHAT, "has a wrong-size ML-DSA key"))?;
+        Ok(VerifyKey { ed, pq: Some(pq) })
     }
 
-    /// Raw bytes of a hybrid key (Ed25519 32 | ML-DSA 1952 or 2592); `None`
-    /// for an Ed25519-only key, which trust roots don't take.
-    pub fn to_hybrid_bytes(&self) -> Option<Vec<u8>> {
+    /// Raw bytes of a post-quantum key (trust roots): hybrid Ed25519 32 |
+    /// ML-DSA 1952 or 2592, or pure ML-DSA-87 2592. `None` for an
+    /// Ed25519-only key, which trust roots don't take.
+    pub fn to_raw_bytes(&self) -> Option<Vec<u8>> {
         self.pq.as_ref().map(|pq| {
             let mut out = Vec::with_capacity(HYBRID_87_PUBLIC_BYTES);
-            out.extend_from_slice(self.ed.as_bytes());
+            if let Some(ed) = &self.ed {
+                out.extend_from_slice(ed.as_bytes());
+            }
             out.extend_from_slice(&pq.encode());
             out
         })
     }
 
-    /// The reverse of `to_hybrid_bytes` for a key of `scheme`, with the same
-    /// checks as a key file (valid point, not weak).
-    pub fn from_hybrid_bytes(scheme: Scheme, bytes: &[u8]) -> Result<VerifyKey, PackError> {
+    /// The reverse of `to_raw_bytes` for a key of `scheme`, with the same
+    /// checks as a key file (valid point, not weak, not all zeros).
+    pub fn from_raw_bytes(scheme: Scheme, bytes: &[u8]) -> Result<VerifyKey, PackError> {
         const WHAT: &str = "trust root key";
-        if scheme.hybrid_public_bytes() != Some(bytes.len()) {
+        if scheme.raw_public_bytes() != Some(bytes.len()) {
             return Err(key_error(WHAT, "has the wrong length"));
         }
-        let (ed_bytes, pq_bytes) = bytes.split_at(32);
-        let ed_bytes: [u8; 32] = ed_bytes.try_into().expect("split at 32");
-        if ed_bytes.iter().all(|&b| b == 0) || pq_bytes.iter().all(|&b| b == 0) {
+        let (ed_bytes, pq_bytes) = bytes.split_at(if scheme.has_ed() { 32 } else { 0 });
+        if pq_bytes.iter().all(|&b| b == 0) {
             return Err(key_error(WHAT, "is all zeros"));
         }
-        let ed = VerifyingKey::from_bytes(&ed_bytes)
-            .map_err(|_| key_error(WHAT, "is not a valid key"))?;
-        if ed.is_weak() {
-            return Err(key_error(WHAT, "holds a weak key"));
-        }
-        let pq = PqVerify::decode(scheme, pq_bytes)
+        let ed = if scheme.has_ed() {
+            let ed_bytes: [u8; 32] = ed_bytes.try_into().expect("split at 32");
+            if ed_bytes.iter().all(|&b| b == 0) {
+                return Err(key_error(WHAT, "is all zeros"));
+            }
+            Some(ed_public(&ed_bytes, WHAT)?)
+        } else {
+            None
+        };
+        let pq = PqVerify::decode(scheme.level_87(), pq_bytes)
             .ok_or_else(|| key_error(WHAT, "has a wrong-size ML-DSA key"))?;
         Ok(VerifyKey { ed, pq: Some(pq) })
     }
 
     pub fn to_key_file(&self) -> String {
-        match &self.pq {
-            None => format!("{}\n", hex(self.ed.as_bytes())),
-            Some(pq) => format!(
+        let label = self.scheme().pq_label();
+        match (&self.ed, &self.pq) {
+            (Some(ed), None) => format!("{}\n", hex(ed.as_bytes())),
+            (Some(ed), Some(pq)) => format!(
                 "{VERIFY_HEADER}\ned25519 {}\n{} {}\n",
-                hex(self.ed.as_bytes()),
-                pq.scheme().pq_label().expect("hybrid"),
+                hex(ed.as_bytes()),
+                label.expect("post-quantum"),
                 hex(&pq.encode())
             ),
+            (None, Some(pq)) => format!(
+                "{PURE_VERIFY_HEADER}\n{} {}\n",
+                label.expect("post-quantum"),
+                hex(&pq.encode())
+            ),
+            (None, None) => unreachable!("a key has at least one part"),
         }
     }
 
-    /// What this key requires: a hybrid key accepts only its own scheme.
+    /// What this key requires: a post-quantum key accepts only its own
+    /// scheme.
     pub fn scheme(&self) -> Scheme {
-        self.pq.as_ref().map_or(Scheme::Ed25519, PqVerify::scheme)
+        scheme_of(self.ed.is_some(), self.pq.as_ref().map(PqVerify::level_87))
     }
 
     /// Checks `signature`, made with `pack_scheme`, over `message`. Ed25519
     /// is verified strictly (no non-canonical or malleable signatures). With
-    /// a hybrid key the pack must use the same scheme, both signatures are
-    /// always checked, and both must pass.
+    /// a post-quantum key the pack must use the same scheme, every part is
+    /// always checked, and every part must pass.
     pub fn verify(
         &self,
         message: &[u8],
@@ -565,7 +729,7 @@ impl VerifyKey {
             Purpose::Root => "trust root",
         };
         let key_scheme = self.scheme();
-        if key_scheme.is_hybrid() && pack_scheme != key_scheme {
+        if key_scheme.is_post_quantum() && pack_scheme != key_scheme {
             return Err(PackError::Signature(if pack_scheme == Scheme::Ed25519 {
                 format!(
                     "{what} has only an Ed25519 signature, but this verify key requires {}",
@@ -579,14 +743,27 @@ impl VerifyKey {
                 )
             }));
         }
-        let (ed_sig, pq_sig) = signature.split_at(ED25519_SIG_BYTES);
-        let ed_ok = <[u8; ED25519_SIG_BYTES]>::try_from(ed_sig).is_ok_and(|s| {
-            self.ed
-                .verify_strict(message, &Signature::from_bytes(&s))
-                .is_ok()
+        if !pack_scheme.has_ed() && !key_scheme.is_post_quantum() {
+            return Err(PackError::Signature(format!(
+                "{what} is signed with {} only, which an Ed25519 verify key can't check",
+                pack_scheme.name()
+            )));
+        }
+        let (ed_sig, pq_sig) = signature.split_at(if pack_scheme.has_ed() {
+            ED25519_SIG_BYTES
+        } else {
+            0
         });
+        let ed_ok = match &self.ed {
+            Some(ed) if pack_scheme.has_ed() => <[u8; ED25519_SIG_BYTES]>::try_from(ed_sig)
+                .is_ok_and(|s| {
+                    ed.verify_strict(message, &Signature::from_bytes(&s))
+                        .is_ok()
+                }),
+            _ => false,
+        };
         let pq_ok = match &self.pq {
-            None => true, // Ed25519 key: the ML-DSA part, if any, is not checked
+            None => false, // Ed25519 key: the ML-DSA part, if any, is not checked
             Some(pq) => pq.verify(message, purpose.context(), pq_sig),
         };
         if key_scheme.accepts(pack_scheme, ed_ok, pq_ok) {
@@ -851,7 +1028,7 @@ mod tests {
             (k.scheme(), v.scheme()),
             (Scheme::Hybrid87, Scheme::Hybrid87)
         );
-        assert_eq!(v.to_hybrid_bytes().unwrap().len(), HYBRID_87_PUBLIC_BYTES);
+        assert_eq!(v.to_raw_bytes().unwrap().len(), HYBRID_87_PUBLIC_BYTES);
         let vt = v.to_key_file();
         assert!(vt.contains("\nml-dsa-87 "), "{vt}");
         assert_eq!(
@@ -864,17 +1041,12 @@ mod tests {
     #[test]
     fn signature_lengths_identify_the_scheme() {
         let lens: Vec<usize> = Scheme::ALL.iter().map(|s| s.signature_bytes()).collect();
-        assert_eq!(lens, [64, 3373, 4691]);
-        assert_eq!(
-            Scheme::hybrid_from_signature_len(3373),
-            Some(Scheme::Hybrid)
-        );
-        assert_eq!(
-            Scheme::hybrid_from_signature_len(4691),
-            Some(Scheme::Hybrid87)
-        );
-        for len in [0, 64, 3372, 3374, 4690, 4692] {
-            assert_eq!(Scheme::hybrid_from_signature_len(len), None, "{len}");
+        assert_eq!(lens, [64, 3373, 4691, 4627]);
+        assert_eq!(Scheme::pq_from_signature_len(4627), Some(Scheme::MlDsa87));
+        assert_eq!(Scheme::pq_from_signature_len(3373), Some(Scheme::Hybrid));
+        assert_eq!(Scheme::pq_from_signature_len(4691), Some(Scheme::Hybrid87));
+        for len in [0, 64, 3372, 3374, 4626, 4628, 4690, 4692] {
+            assert_eq!(Scheme::pq_from_signature_len(len), None, "{len}");
         }
     }
 
@@ -887,7 +1059,8 @@ mod tests {
                 for ed in [false, true] {
                     for pq in [false, true] {
                         let want = match key {
-                            Scheme::Ed25519 => ed,
+                            Scheme::Ed25519 => signed != Scheme::MlDsa87 && ed,
+                            Scheme::MlDsa87 => signed == key && pq,
                             _ => key == signed && ed && pq,
                         };
                         assert_eq!(
@@ -908,7 +1081,9 @@ mod tests {
         let ed_seed = random_bytes::<32>().unwrap();
         let make = |scheme: Scheme| {
             let mut k = SignKey::generate(scheme).unwrap();
-            k.ed = SigningKey::from_bytes(&ed_seed);
+            if scheme.has_ed() {
+                k.ed = Some(SigningKey::from_bytes(&ed_seed));
+            }
             k
         };
         for key_scheme in Scheme::ALL {
@@ -917,12 +1092,14 @@ mod tests {
                 let sig = make(sign_scheme).sign(b"m").unwrap();
                 let ok = v.verify(b"m", &sig, sign_scheme).is_ok();
                 let want = match key_scheme {
-                    Scheme::Ed25519 => true, // same Ed25519 key: the Ed25519 half verifies
+                    // Same Ed25519 key: the Ed25519 half verifies (a pure
+                    // ML-DSA-87 signature has none, so it is refused).
+                    Scheme::Ed25519 => sign_scheme.has_ed(),
                     // Same level but a different ML-DSA key: refused.
                     _ => false,
                 };
                 assert_eq!(ok, want, "key {key_scheme:?}, signed {sign_scheme:?}");
-                if key_scheme.is_hybrid() && sign_scheme != key_scheme {
+                if key_scheme.is_post_quantum() && sign_scheme != key_scheme {
                     let err = v.verify(b"m", &sig, sign_scheme).unwrap_err().to_string();
                     assert!(
                         err.contains(&format!("requires {}", key_scheme.name())),
@@ -972,15 +1149,188 @@ mod tests {
     fn trust_root_key_bytes_check_their_level() {
         let v87 = SignKey::generate(Scheme::Hybrid87).unwrap().verify_key();
         let v65 = SignKey::generate(Scheme::Hybrid).unwrap().verify_key();
-        let b87 = v87.to_hybrid_bytes().unwrap();
-        let b65 = v65.to_hybrid_bytes().unwrap();
-        assert!(VerifyKey::from_hybrid_bytes(Scheme::Hybrid87, &b87).is_ok());
-        assert!(VerifyKey::from_hybrid_bytes(Scheme::Hybrid, &b65).is_ok());
-        assert!(VerifyKey::from_hybrid_bytes(Scheme::Hybrid, &b87).is_err());
-        assert!(VerifyKey::from_hybrid_bytes(Scheme::Hybrid87, &b65).is_err());
-        assert!(VerifyKey::from_hybrid_bytes(Scheme::Ed25519, &b65[..32]).is_err());
+        let b87 = v87.to_raw_bytes().unwrap();
+        let b65 = v65.to_raw_bytes().unwrap();
+        assert!(VerifyKey::from_raw_bytes(Scheme::Hybrid87, &b87).is_ok());
+        assert!(VerifyKey::from_raw_bytes(Scheme::Hybrid, &b65).is_ok());
+        assert!(VerifyKey::from_raw_bytes(Scheme::Hybrid, &b87).is_err());
+        assert!(VerifyKey::from_raw_bytes(Scheme::Hybrid87, &b65).is_err());
+        assert!(VerifyKey::from_raw_bytes(Scheme::Ed25519, &b65[..32]).is_err());
+        assert!(VerifyKey::from_raw_bytes(Scheme::Hybrid87, &[0; HYBRID_87_PUBLIC_BYTES]).is_err());
+    }
+
+    #[test]
+    fn pure_ml_dsa_87_sizes_names_and_files() {
+        assert_eq!(Scheme::MlDsa87.name(), "ml-dsa-87");
+        assert!(!Scheme::MlDsa87.has_ed() && Scheme::MlDsa87.is_post_quantum());
+        let (k, v) = pair(Scheme::MlDsa87);
+        assert_eq!((k.scheme(), v.scheme()), (Scheme::MlDsa87, Scheme::MlDsa87));
+        let sig = k.sign(b"m").unwrap();
+        assert_eq!(sig.len(), ML_DSA_87_SIG_BYTES);
+        assert!(v.verify(b"m", &sig, Scheme::MlDsa87).is_ok());
+        assert_eq!(v.to_raw_bytes().unwrap().len(), PURE_87_PUBLIC_BYTES);
+        let sk = k.to_key_file();
+        let vk = v.to_key_file();
         assert!(
-            VerifyKey::from_hybrid_bytes(Scheme::Hybrid87, &[0; HYBRID_87_PUBLIC_BYTES]).is_err()
+            sk.starts_with("strokepack pq-sign-key v1\nml-dsa-87 "),
+            "{}",
+            *sk
         );
+        assert!(vk.starts_with("strokepack pq-verify-key v1\nml-dsa-87 "));
+        assert_eq!(sk.lines().count(), 2);
+        assert_eq!(
+            vk.lines().nth(1).unwrap().len(),
+            "ml-dsa-87 ".len() + 2 * 2592
+        );
+        assert!(!sk.contains("ed25519") && !vk.contains("ed25519"));
+    }
+
+    #[test]
+    fn pure_ml_dsa_87_signing_is_hedged_and_tamper_evident() {
+        let (k, v) = pair(Scheme::MlDsa87);
+        let a = k.sign(b"m").unwrap();
+        assert_ne!(a, k.sign(b"m").unwrap(), "fresh randomness each time");
+        assert!(v.verify(b"m!", &a, Scheme::MlDsa87).is_err());
+        for i in [0, 1, 64, 2000, ML_DSA_87_SIG_BYTES - 1] {
+            let mut bad = a.clone();
+            bad[i] ^= 1;
+            assert!(v.verify(b"m", &bad, Scheme::MlDsa87).is_err(), "byte {i}");
+        }
+        assert!(
+            v.verify(b"m", &vec![0; ML_DSA_87_SIG_BYTES], Scheme::MlDsa87)
+                .is_err()
+        );
+        assert!(
+            v.verify(b"m", &a[..ML_DSA_87_SIG_BYTES - 1], Scheme::MlDsa87)
+                .is_err()
+        );
+        let (other, _) = pair(Scheme::MlDsa87);
+        assert!(
+            v.verify(b"m", &other.sign(b"m").unwrap(), Scheme::MlDsa87)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn pure_key_refuses_every_other_scheme_and_others_refuse_pure() {
+        // Keys sharing one ML-DSA-87 seed, so only the scheme rule differs.
+        let seed = random_bytes::<32>().unwrap();
+        let ed_seed = random_bytes::<32>().unwrap();
+        let pure = SignKey {
+            ed: None,
+            pq: Some(SignKey::pq_from_seed(true, &seed)),
+        };
+        let hybrid87 = SignKey {
+            ed: Some(SigningKey::from_bytes(&ed_seed)),
+            pq: Some(SignKey::pq_from_seed(true, &seed)),
+        };
+        let classic = SignKey {
+            ed: Some(SigningKey::from_bytes(&ed_seed)),
+            pq: None,
+        };
+        let pv = pure.verify_key();
+        // The ML-DSA-87 part of the hybrid signature is by the same key,
+        // but a pure device still refuses hybrid (not CNSA 2.0 only).
+        let hs = hybrid87.sign(b"m").unwrap();
+        let err = pv
+            .verify(b"m", &hs, Scheme::Hybrid87)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("requires ml-dsa-87"), "{err}");
+        // (Packs, manifests and roots sign their scheme flags, so a hybrid
+        // signature can't be cut down to a pure one: see pack.rs tests.)
+        let cs = classic.sign(b"m").unwrap();
+        assert!(pv.verify(b"m", &cs, Scheme::Ed25519).is_err());
+        // A hybrid-87 device refuses a pure signature by its own ML-DSA key.
+        let ps = pure.sign(b"m").unwrap();
+        let err = hybrid87
+            .verify_key()
+            .verify(b"m", &ps, Scheme::MlDsa87)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("requires ed25519+ml-dsa-87"), "{err}");
+        // An Ed25519 device has nothing to check in a pure signature.
+        let err = classic
+            .verify_key()
+            .verify(b"m", &ps, Scheme::MlDsa87)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Ed25519 verify key can't check"), "{err}");
+    }
+
+    #[test]
+    fn pure_key_files_round_trip_and_bad_ones_are_refused() {
+        let k = SignKey::generate(Scheme::MlDsa87).unwrap();
+        let sk = k.to_key_file().to_string();
+        let vk = k.verify_key().to_key_file();
+        let crlf = sk.replace('\n', "\r\n");
+        assert_eq!(
+            *SignKey::from_key_file(crlf.as_bytes())
+                .unwrap()
+                .to_key_file(),
+            sk
+        );
+        assert!(VerifyKey::from_key_file(vk.trim_end().as_bytes()).is_ok());
+        let pq_line = sk.lines().nth(1).unwrap().to_string();
+        let zeros = "0".repeat(64);
+        for bad in [
+            sk.replacen("pq-sign-key v1", "pq-sign-key v2", 1),
+            sk.replacen("pq-sign-key", "sign-key", 1), // hybrid header, 2 lines
+            sk.replacen("pq-sign-key", "pq-verify-key", 1),
+            sk.replacen("ml-dsa-87 ", "ml-dsa-65 ", 1), // no pure ML-DSA-65
+            sk.replacen("ml-dsa-87 ", "ml-dsa-87", 1),
+            format!("{PURE_SIGN_HEADER}\n"),
+            format!("{sk}extra\n"),
+            format!(
+                "{PURE_SIGN_HEADER}\ned25519 {}\n{pq_line}\n",
+                "a".repeat(64)
+            ),
+            format!("{PURE_SIGN_HEADER}\nml-dsa-87 {zeros}\n"),
+            format!("{PURE_SIGN_HEADER}\r{pq_line}\n"),
+        ] {
+            assert!(SignKey::from_key_file(bad.as_bytes()).is_err(), "{bad:?}");
+        }
+        for bad in [
+            vk.replacen("pq-verify-key", "verify-key", 1),
+            vk.replacen("pq-verify-key", "pq-sign-key", 1),
+            format!("{}\n", &vk[..vk.len() - 3]),
+            format!("{}00\n", vk.trim_end()),
+            sk.clone(),
+        ] {
+            assert!(VerifyKey::from_key_file(bad.as_bytes()).is_err(), "{bad:?}");
+        }
+        // A hybrid file that lost its Ed25519 line is never a pure key.
+        let h = SignKey::generate(Scheme::Hybrid87).unwrap();
+        let hs = h.to_key_file().to_string();
+        let no_ed: String = hs
+            .lines()
+            .filter(|l| !l.starts_with("ed25519"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert!(SignKey::from_key_file(no_ed.as_bytes()).is_err());
+        let hv = h.verify_key().to_key_file();
+        let no_ed: String = hv
+            .lines()
+            .filter(|l| !l.starts_with("ed25519"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert!(VerifyKey::from_key_file(no_ed.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn pure_raw_bytes_check_their_scheme() {
+        let v = SignKey::generate(Scheme::MlDsa87).unwrap().verify_key();
+        let raw = v.to_raw_bytes().unwrap();
+        assert_eq!(Scheme::pq_from_public_len(raw.len()), Some(Scheme::MlDsa87));
+        let back = VerifyKey::from_raw_bytes(Scheme::MlDsa87, &raw).unwrap();
+        assert_eq!(back.scheme(), Scheme::MlDsa87);
+        assert!(VerifyKey::from_raw_bytes(Scheme::Hybrid87, &raw).is_err());
+        assert!(VerifyKey::from_raw_bytes(Scheme::Hybrid, &raw).is_err());
+        assert!(VerifyKey::from_raw_bytes(Scheme::MlDsa87, &[0; PURE_87_PUBLIC_BYTES]).is_err());
+        assert!(VerifyKey::from_raw_bytes(Scheme::MlDsa87, &raw[1..]).is_err());
+        let h = SignKey::generate(Scheme::Hybrid87).unwrap().verify_key();
+        assert!(VerifyKey::from_raw_bytes(Scheme::MlDsa87, &h.to_raw_bytes().unwrap()).is_err());
+        let lens: Vec<Option<usize>> = Scheme::ALL.iter().map(|s| s.raw_public_bytes()).collect();
+        assert_eq!(lens, [None, Some(1984), Some(2624), Some(2592)]);
     }
 }

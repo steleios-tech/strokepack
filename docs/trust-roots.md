@@ -7,9 +7,9 @@ A device that trusts one fixed verify key must be reflashed to replace that key,
 - **Root keys**, with a threshold (for example 2 of 3). They sign only the next trust root, never manifests, so they can stay offline.
 - **Roles.** Each role lists signing keys and the pack names they may sign manifests for. A prefix ending in `/` covers every name under it: `planes/` covers `planes/ka` but not `planes/` itself. A prefix without a trailing `/` (such as `boot.env`) covers only that exact name.
 
-All keys are hybrid: Ed25519 + ML-DSA-65, or Ed25519 + ML-DSA-87 (`sign-keygen --ml-dsa-87`). Ed25519-only keys are refused. One root may list keys of both levels, so a fleet can move to ML-DSA-87 by rotation: the current root keys sign a new root that lists ML-DSA-87 keys. Each key verifies only signatures of its own level. The manifest formats (list and Merkle, see [manifests.md](manifests.md)) don't change: the device decides which keys may sign for the name it installs.
+All keys are post-quantum: Ed25519 + ML-DSA-65, Ed25519 + ML-DSA-87 (`sign-keygen --ml-dsa-87`), or ML-DSA-87 alone (`sign-keygen --pure-ml-dsa-87`, for CNSA 2.0). Ed25519-only keys are refused. One root may list keys of every kind, so a fleet can move to ML-DSA-87, hybrid or pure, by rotation: the current root keys sign a new root that lists the new keys. Each key verifies only signatures of its own level. The manifest formats (list and Merkle, see [manifests.md](manifests.md)) don't change: the device decides which keys may sign for the name it installs.
 
-A root also sets a **hash suite** with an optional `hash sha384` or `hash sha512` line in its spec (the default is `sha256`). The suite hashes the key ids, and it is the weakest suite the device accepts for any manifest, proof or pack verified under the root. A later root can keep or raise the suite, never lower it, so a fleet can move from SHA-256 to SHA-384 by rotation the same way it moves to ML-DSA-87.
+A root also sets a **hash suite** with an optional `hash` line in its spec: `sha384` (the default), `sha512`, or `sha256` for older devices. The suite hashes the key ids, and it is the weakest suite the device accepts for any manifest, proof or pack verified under the root. A later root can keep or raise the suite, never lower it, so a fleet can move from SHA-256 to SHA-384 by rotation the same way it moves to ML-DSA-87.
 
 ## Commands
 
@@ -34,7 +34,7 @@ root-key keys/root-b.pub
 root-key keys/root-c.pub
 role planes keys keys/planes.pub prefixes planes/
 role sensor keys keys/sensor.pub keys/sensor-2.pub prefixes sensor/ boot.env
-hash sha384                # optional: sha256 (default), sha384 or sha512
+hash sha384                # optional: sha384 (default), sha512 or sha256
 ```
 
 Spec rules: `#` starts a comment; `version`, `expires-in`, `threshold` and `hash` are each given once, as whole numbers from 1; a root key may not be listed twice, nor a key or prefix twice within one role; a role name may not be defined twice. Expiry is the build machine's time plus `expires-in`, and the build machine's clock must be set (2026 or later).
@@ -69,18 +69,19 @@ The TypeScript wrapper has the same operations: `trustRootSpecText`, `Strokepack
 
 ```text
 "SPT" | format 1, 2, 3 or 4 | root version u64 BE | expires u64 BE (Unix s)
-  | key count u8 (1-16) | keys: [level u8] Ed25519 public 32
+  | key count u8 (1-16) | keys: [level u8] [Ed25519 public 32]
       | ML-DSA-65 public 1952 (or ML-DSA-87 public 2592)
+      (pure ML-DSA-87 keys have no Ed25519 part)
   | threshold u8 | root key count u8 | root key indices u8 (ascending)
   | role count u8 (0-16) | roles, ascending by name:
       name length u8 | name | key count u8 | key indices u8 (ascending)
       | prefix count u8 (1-16) | prefixes: length u8 | prefix
   | signature count u8 (0-32) | signatures, ascending by key id:
-      key id H | [level u8] | Ed25519 signature 64
+      key id H | [level u8] | [Ed25519 signature 64]
       | ML-DSA-65 signature 3309 (or ML-DSA-87 signature 4627)
 ```
 
-A root whose keys are all ML-DSA-65 is format 1, with no level bytes. A root that lists any ML-DSA-87 key is format 2: every key and every signature starts with its level byte, `65` or `87`. A format-1 root can't carry an ML-DSA-87 signature, so `root-sign` refuses an ML-DSA-87 key on an all-ML-DSA-65 root.
+A root whose keys are all ML-DSA-65 is format 1, with no level bytes. A root that lists any ML-DSA-87 key is format 2: every key and every signature starts with its level byte: `65` or `87` (hybrid), or `187` (pure ML-DSA-87, no Ed25519 part). A format-1 root can't carry an ML-DSA-87 signature, so `root-sign` refuses an ML-DSA-87 key on an all-ML-DSA-65 root.
 
 Formats 3 and 4 have the layout of format 2 (with level bytes) and SHA-384 or SHA-512 key ids. H, the key id length, is 32 in formats 1 and 2, 48 in format 3 and 64 in format 4.
 
@@ -99,7 +100,7 @@ The signatures cover every byte before the signature count, with their own ML-DS
 - the threshold is 1 to the number of root keys;
 - every key must be used by the root role or by some role.
 
-A root file can be written in text or packed strokes. `trust` stores the newest accepted root's file as it was given.
+A root file can be written in text or packed strokes. `trust` writes the newest accepted root from the verified copy in memory, in text stroke form, so the file on disk is always the root that was checked.
 
 ## Security notes
 
@@ -123,3 +124,5 @@ See [security.md](security.md) for the wider threat model.
   - `planes/` covers only names strictly under it (`covers_folder`, `covers_exact`).
 - Rust unit tests: `tools/strokepack/src/trust.rs` and the argument rules in `main.rs`.
 - End-to-end tests: `tests/strokepack/Trust.test.ts` drives the real binary through rotation, revocation, out-of-role signing, skipped and repeated versions, tampering and expiry.
+- Offline catch-up, proved: `formal/Formal/Device.lean` (`offline_catch_up`, and the test's 14 steps run through the model in `offline_catch_up_example`).
+- Offline catch-up, tested: `tools/strokepack/tests/offline_catch_up.rs` follows one device through weeks offline. Its root expires and refuses every update; a chain with a gap and a root without the threshold are refused; the full chain is accepted through an expired middle root; a manifest that expired meanwhile, one signed by the dropped role key, and an older one after the newest installs are all refused, also when the clock falls back; every refusal leaves the root, the state and the output unchanged.

@@ -17,7 +17,8 @@
 //!          pack listed: one manifest never mixes suites.
 //! flags: bit 0 = hybrid signature (Ed25519 64 + ML-DSA-65 3309 bytes);
 //!        without it, Ed25519 only. bit 1 (with bit 0) = the ML-DSA half
-//!        is ML-DSA-87 (4627 bytes). Other bits must be 0.
+//!        is ML-DSA-87 (4627 bytes); bit 1 alone = ML-DSA-87 only, no
+//!        Ed25519 part (4627 bytes). Other bits must be 0.
 //! ```
 //!
 //! The signature covers every byte before it (header and flags included),
@@ -59,10 +60,11 @@ pub(crate) fn scheme_flags(scheme: Scheme) -> u8 {
         Scheme::Ed25519 => 0,
         Scheme::Hybrid => HYBRID,
         Scheme::Hybrid87 => HYBRID | ML_DSA_87,
+        Scheme::MlDsa87 => ML_DSA_87,
     }
 }
 
-/// The reverse of `scheme_flags`: only the three bytes it writes are
+/// The reverse of `scheme_flags`: only the four bytes it writes are
 /// accepted (modelled in `formal/Formal/Schemes.lean`, `manifestScheme`).
 pub(crate) fn scheme_of_flags(flags: u8) -> Result<Scheme, PackError> {
     Scheme::ALL
@@ -507,6 +509,15 @@ impl Verified {
 mod tests {
     use super::*;
 
+    /// These tests build SHA-256 files (byte layouts written before SHA-384
+    /// became the base), so they accept SHA-256 explicitly.
+    fn legacy() -> Policy {
+        Policy {
+            min_suite: HashSuite::Sha256,
+            ..Policy::default()
+        }
+    }
+
     const NOW: u64 = MIN_PLAUSIBLE_UNIX + 1_000_000;
 
     struct Fixed(u64);
@@ -572,7 +583,7 @@ mod tests {
     }
 
     fn ok(bytes: &[u8], v: &VerifyKey) -> Result<Verified, PackError> {
-        verify(bytes, v, Policy::default(), &Fixed(NOW))
+        verify(bytes, v, legacy(), &Fixed(NOW))
     }
 
     #[test]
@@ -687,7 +698,7 @@ mod tests {
     fn expiry_checked_against_the_clock() {
         let (k, v) = keys(Scheme::Hybrid);
         let bytes = sample().0.to_signed_bytes(&k).unwrap();
-        let at = |t: u64| verify(&bytes, &v, Policy::default(), &Fixed(t));
+        let at = |t: u64| verify(&bytes, &v, legacy(), &Fixed(t));
         assert!(at(NOW).is_ok());
         assert!(at(NOW + 3599).is_ok(), "last valid second");
         assert!(matches!(at(NOW + 3600), Err(PackError::Expired(_))));
@@ -711,7 +722,7 @@ mod tests {
                 .to_signed_bytes(&k)
                 .unwrap()
         };
-        let at_now = |bytes: &[u8]| verify(bytes, &v, Policy::default(), &Fixed(NOW));
+        let at_now = |bytes: &[u8]| verify(bytes, &v, legacy(), &Fixed(NOW));
         assert!(
             at_now(&signed(NOW + MAX_LIFETIME_SECS)).is_ok(),
             "longest allowed"
@@ -733,7 +744,7 @@ mod tests {
         let min = |n| {
             let policy = Policy {
                 min_version: n,
-                ..Policy::default()
+                ..legacy()
             };
             verify(&bytes, &v, policy, &Fixed(NOW))
         };
@@ -987,7 +998,7 @@ mod tests {
         let (k, v) = keys(Scheme::Hybrid);
         let (m, a) = suite_manifest(HashSuite::Sha384);
         let bytes = m.to_signed_bytes(&k).unwrap();
-        let got = verify(&bytes, &v, Policy::default(), &Fixed(NOW)).unwrap();
+        let got = verify(&bytes, &v, legacy(), &Fixed(NOW)).unwrap();
         for other in [HashSuite::Sha256, HashSuite::Sha512] {
             let mut p = a.clone();
             p[3] = other.version();
@@ -999,11 +1010,11 @@ mod tests {
 
     #[test]
     fn manifest_flags_are_canonical() {
-        assert_eq!(Scheme::ALL.map(scheme_flags), [0, 1, 3]);
+        assert_eq!(Scheme::ALL.map(scheme_flags), [0, 1, 3, 2]);
         for f in 0..=255u8 {
             match scheme_of_flags(f) {
                 Ok(s) => assert_eq!(scheme_flags(s), f),
-                Err(_) => assert!(![0, 1, 3].contains(&f), "{f}"),
+                Err(_) => assert!(![0, 1, 2, 3].contains(&f), "{f}"),
             }
         }
     }
@@ -1031,5 +1042,37 @@ mod tests {
         set[4] = HYBRID | ML_DSA_87;
         assert!(ok(&cleared, &v87).is_err() && ok(&cleared, &v65).is_err());
         assert!(ok(&set, &v87).is_err() && ok(&set, &v65).is_err());
+    }
+
+    #[test]
+    fn pure_ml_dsa_87_manifests_round_trip_and_stay_apart() {
+        let (kp, vp) = keys(Scheme::MlDsa87);
+        let (k87, v87) = keys(Scheme::Hybrid87);
+        let (k65, v65) = keys(Scheme::Hybrid);
+        let (kc, vc) = keys(Scheme::Ed25519);
+        let m = sample().0;
+        let bp = m.to_signed_bytes(&kp).unwrap();
+        assert_eq!(bp[4], ML_DSA_87, "flags: ML-DSA-87 alone");
+        assert_eq!(ok(&bp, &vp).unwrap().scheme, Scheme::MlDsa87);
+        for bytes in [
+            m.to_signed_bytes(&k87).unwrap(),
+            m.to_signed_bytes(&k65).unwrap(),
+            m.to_signed_bytes(&kc).unwrap(),
+        ] {
+            let err = ok(&bytes, &vp).unwrap_err().to_string();
+            assert!(err.contains("requires ml-dsa-87"), "{err}");
+        }
+        for v in [&v87, &v65, &vc] {
+            assert!(ok(&bp, v).is_err());
+        }
+        // The flags are signed: setting HYBRID on a pure manifest fails.
+        let mut set = bp.clone();
+        set[4] = HYBRID | ML_DSA_87;
+        assert!(ok(&set, &vp).is_err() && ok(&set, &v87).is_err());
+        for i in (0..bp.len()).step_by(257).chain([bp.len() - 1]) {
+            let mut bad = bp.clone();
+            bad[i] ^= 0x01;
+            assert!(ok(&bad, &vp).is_err(), "byte {i}");
+        }
     }
 }

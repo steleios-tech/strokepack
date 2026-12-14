@@ -7,8 +7,8 @@ import Formal.Core
 
 Ranks every word in the list by cosine distance to the query, using only
 integer arithmetic (`Score.atLeast`). `Formal.Proofs.rank_correct` proves this
-order is exactly the order of pgvector's cosine distance `<=>` on the stored
-936-number vectors. The printed distance is a Float, for display only.
+order is exactly the order of cosine distance on the words' 936-number
+vectors. The printed distance is a Float, for display only.
 -/
 
 open Formal

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LangSphere\Sfi\Tests;
 
 use LangSphere\Sfi\CipherSuite;
+use LangSphere\Sfi\KeyFile;
 use LangSphere\Sfi\SealedIndexReader;
 use LangSphere\Sfi\SfiException;
 use LangSphere\Sfi\SurfaceCipher;
@@ -297,5 +298,30 @@ final class ConformanceTest extends TestCase
             self::assertSame(SfiException::DAMAGED, $e->getMessage());
             self::assertNull($e->reason());
         }
+    }
+
+    /** @return iterable<string, array{string, ?string}> */
+    public static function keyFileCases(): iterable
+    {
+        foreach (Vectors::all()['keyFiles'] as $c) {
+            yield $c['name'] => [(string) hex2bin($c['file']), $c['key']];
+        }
+    }
+
+    /** Every reader runs these: ASCII hex in either case decodes; nothing else does. */
+    #[DataProvider('keyFileCases')]
+    public function testSharedKeyFileCase(string $file, ?string $key): void
+    {
+        if ($key === null) {
+            $this->expectException(SfiException::class);
+            KeyFile::parse($file);
+            return;
+        }
+        self::assertSame($key, bin2hex(KeyFile::parse($file)));
+    }
+
+    public function testSharedKeyFileCasesArePresent(): void
+    {
+        self::assertGreaterThanOrEqual(30, count(Vectors::all()['keyFiles']));
     }
 }

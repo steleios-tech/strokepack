@@ -27,11 +27,5 @@
 		"noUnusedParameters": false,
 		"noPropertyAccessFromIndexSignature": false
 	},
-	"exclude": [
-		"test_run/unpacked",
-		"survey_go_test/out",
-		"node_modules",
-		"formal",
-		"tools"
-	]
+	"exclude": ["node_modules", "formal", "tools/strokepack", "tools/sfi"]
 }

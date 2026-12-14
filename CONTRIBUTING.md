@@ -14,29 +14,60 @@ The Apache License 2.0 lets you use, change and redistribute strokepack, includi
 
 ## Set up
 
-You need Rust stable, Bun, and, for the readers, Python 3, Go, PHP 8.3 with Composer, and JDK 24. The [getting-started guide](docs/getting-started.md) and the [readers guide](docs/readers.md) list the exact commands.
+The versions CI uses (`.github/workflows/ci.yml`):
+
+| Tool | Version |
+| --- | --- |
+| Rust | 1.99.1, pinned in `rust-toolchain.toml` (rustup installs it on first use) |
+| Bun | 1.4.4 |
+| Node.js | 26.13.1 (OpenSSL 3.5+), only for the independent ML-DSA check in the tests; set `STROKEPACK_REQUIRE_OPENSSL_CHECK=1` to make that check mandatory, as CI does |
+| Go | 1.27.5 |
+| Python | 3.12.3 |
+| PHP | 8.3 or later, with Composer |
+| JDK | 24 (Temurin) |
+| Lean | as pinned in `formal/lean-toolchain`, installed with elan |
+
+The [getting-started guide](docs/getting-started.md) and the [readers guide](docs/readers.md) list the exact commands.
 
 ## Checks
 
-To reproduce a finding or check your own copy, run the same gates as CI, in the same order:
+To reproduce a finding or check your own copy, run the same gates as CI, in the same order (from the repository root, on Linux or macOS):
 
 ```bash
 # 1. Lint and format
 bunx biome ci .
-cargo fmt --check --manifest-path tools/strokepack/Cargo.toml
-cargo clippy --release --all-targets --manifest-path tools/strokepack/Cargo.toml -- -D warnings
+for c in tools/strokepack tools/sfi/rust; do
+  (cd "$c" && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings)
+done
+(cd tools/sfi/go && test -z "$(gofmt -l .)" && go vet ./...)
 
 # 2. Type check
 bunx tsc --noEmit
 
-# 3. Tests
-cargo test --release --manifest-path tools/strokepack/Cargo.toml
+# 3. Tests (the TypeScript tests drive the release binary)
+for c in tools/strokepack tools/sfi/rust; do (cd "$c" && cargo test --locked); done
+(cd tools/sfi/go && go test ./...)
+(cd tools/strokepack && cargo build --release --locked)
 bun test
+(cd fleet && bun test)
+python3 -m venv /tmp/sfi-py
+/tmp/sfi-py/bin/pip install --require-hashes --only-binary :all: -r tools/sfi/python/requirements.txt
+/tmp/sfi-py/bin/python -m unittest discover -s tools/sfi/python
+(cd tools/sfi/php && composer install && php vendor/bin/phpunit)
+(cd tools/sfi/java && ./mvnw -B -q test && ./gradlew -q test)
 
-# 4. Dependency audit
-cargo audit
+# 4. Proofs
+(cd formal && lake build Formal)
+
+# 5. Dependency audit
+for c in tools/strokepack tools/sfi/rust; do (cd "$c" && cargo audit --deny warnings); done
+(cd tools/sfi/go && govulncheck ./...)
 bun audit
+(cd tools/sfi/php && composer audit --locked)
+pip-audit --strict --require-hashes --disable-pip -r tools/sfi/python/requirements.txt
 ```
+
+`bun run tools/report/collect.ts` runs the lint, type, test and proof gates (not the audits) and records the results in `reports/results-<windows|linux>.json`; `bun run tools/report/render.ts` turns the records of one or both platforms into `reports/test-report.html`. On Windows without the MSVC build tools, set `REPORT_CARGO_TOOLCHAIN=1.99.1-x86_64-pc-windows-gnu` so every cargo call uses the GNU toolchain, with MinGW-w64 (`gcc`, `dlltool`) on the PATH.
 
 ## Reporting security problems
 

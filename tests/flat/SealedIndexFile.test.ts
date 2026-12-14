@@ -24,8 +24,10 @@ import {
 import { packTrits } from "../../src/services/flat/Trits.ts";
 
 const key = (fill: number) => new Uint8Array(32).fill(fill);
-const cipher = new SurfaceCipher(key(7));
-const other = new SurfaceCipher(key(8));
+// Most tests here were written around ChaCha20 (suite 2, 32-byte tag), so
+// the fixtures name it; the default suite has its own test below.
+const cipher = new SurfaceCipher(key(7), "chacha20");
+const other = new SurfaceCipher(key(8), "chacha20");
 const nonce = (fill: number) => new Uint8Array(NONCE_BYTES).fill(fill);
 const words = ["cat", "cot", "dog", "bread", "café", "naïve", "x1"];
 const index = FlatWordIndex.build(words);
@@ -68,7 +70,29 @@ describe("SurfaceCipher", () => {
 		).toThrow("cipher must be one of");
 	});
 
-	test("chacha20 is the default; withSuite keeps the key", () => {
+	test("aes-256-ctr-sha384 is the default; the user can pick any suite", () => {
+		const d = new SurfaceCipher(key(7));
+		expect(d.suite.name).toBe("aes-256-ctr-sha384");
+		expect(d.suite.id).toBe(3);
+		expect(d.tag(Uint8Array.of(1))).toHaveLength(48);
+		expect(d.keystream(nonce(1), 100)).toEqual(
+			cipher.withSuite("aes-256-ctr-sha384").keystream(nonce(1), 100),
+		);
+		// A file sealed without naming a suite carries suite 3 and opens.
+		const f = new SealedIndexFile(d).seal(index, "en");
+		expect(f[4]).toBe(3);
+		expect(SealedIndexFile.info(f).cipher).toBe("aes-256-ctr-sha384");
+		expect(allWords(new SealedIndexFile(d).open(f).index)).toEqual(words);
+		// Every other suite stays the user's choice, and reads back.
+		for (const name of SUITE_NAMES) {
+			const c = new SurfaceCipher(key(7), name);
+			expect(c.suite.name).toBe(name);
+			const g = new SealedIndexFile(c).seal(index, "en");
+			expect(allWords(new SealedIndexFile(d).open(g).index)).toEqual(words);
+		}
+	});
+
+	test("withSuite keeps the key", () => {
 		expect(cipher.suite.name).toBe("chacha20");
 		const aes = cipher.withSuite("aes-256-ctr");
 		expect(aes.suite.name).toBe("aes-256-ctr");
@@ -451,7 +475,9 @@ describe("FlatIndexStore", () => {
 
 	test("key from a file named in the environment", async () => {
 		const c = await cipherFromEnv("K", { K: keyPath });
-		expect(c.keystream(nonce(1), 50)).toEqual(cipher.keystream(nonce(1), 50));
+		expect(c.keystream(nonce(1), 50)).toEqual(
+			cipher.withSuite("aes-256-ctr-sha384").keystream(nonce(1), 50),
+		);
 		await expect(cipherFromEnv("K", {})).rejects.toThrow("set K");
 		await expect(cipherFromEnv("K", { K: join(dir, "none") })).rejects.toThrow(
 			"not found",
@@ -461,7 +487,7 @@ describe("FlatIndexStore", () => {
 		await expect(cipherFromEnv("K", { K: big })).rejects.toThrow("64 hex");
 		const aes = await cipherFromEnv("K", { K: keyPath }, "aes-256-ctr");
 		expect(aes.suite.name).toBe("aes-256-ctr");
-		expect(c.suite.name).toBe("chacha20");
+		expect(c.suite.name).toBe("aes-256-ctr-sha384");
 	});
 
 	test("writes atomically and reads back; .sfi paths only", async () => {

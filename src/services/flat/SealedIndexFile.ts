@@ -207,9 +207,17 @@ function parseHeader(file: Uint8Array) {
 	const langLen = file[5] as number;
 	const headerBytes = FIXED + langLen + 8 + NONCE_BYTES;
 	if (file.length < headerBytes + tagBytes) bad("too short");
-	const language = new TextDecoder().decode(
-		file.subarray(FIXED, FIXED + langLen),
-	);
+	// fatal, and the byte order mark kept: the bytes are checked as they
+	// are, as every other reader does.
+	let language = "";
+	try {
+		language = new TextDecoder("utf-8", {
+			fatal: true,
+			ignoreBOM: true,
+		}).decode(file.subarray(FIXED, FIXED + langLen));
+	} catch {
+		bad("bad language");
+	}
 	if (!LANG.test(language)) bad("bad language");
 	const v = new DataView(file.buffer, file.byteOffset, file.byteLength);
 	const at = FIXED + langLen;

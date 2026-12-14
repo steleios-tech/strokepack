@@ -46,11 +46,3 @@ export function dot(a: readonly number[], b: readonly number[]): number {
 export function norm(v: readonly number[]): number {
 	return Math.sqrt(dot(v, v));
 }
-
-/** Formats a vector as pgvector text input, e.g. "[1,0,0]". */
-export function toPgVector(v: readonly number[]): string {
-	if (v.length === 0 || !v.every(Number.isFinite)) {
-		throw new RangeError("vector must be non-empty and finite");
-	}
-	return `[${v.join(",")}]`;
-}

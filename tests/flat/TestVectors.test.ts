@@ -99,3 +99,27 @@ describe("SFI conformance vectors", () => {
 		}
 	});
 });
+
+describe("key-file conformance (every reader runs these cases)", () => {
+	test("ASCII hex in either case decodes; nothing else does", async () => {
+		const { parseKeyFile } = await import(
+			"../../src/services/flat/SurfaceCipher.ts"
+		);
+		const v: {
+			keyFiles: { name: string; file: string; key: string | null }[];
+		} = await Bun.file(path).json();
+		expect(v.keyFiles.length).toBeGreaterThanOrEqual(30);
+		for (const c of v.keyFiles) {
+			const bytes = Uint8Array.from(Buffer.from(c.file, "hex"));
+			if (c.key === null) {
+				expect(() => parseKeyFile(bytes), c.name).toThrow(
+					"key file must hold 64 hex characters",
+				);
+			} else {
+				expect(Buffer.from(parseKeyFile(bytes)).toString("hex"), c.name).toBe(
+					c.key,
+				);
+			}
+		}
+	});
+});

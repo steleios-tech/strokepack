@@ -95,7 +95,8 @@ logger.info("flat index benchmark", {
 	flatIndexBytes: index.byteSize,
 	flatCharBytes: index.charBytes,
 	sealedFileBytes: file.length,
-	pgvectorFloatBytes: index.size * WORD_DIMENSIONS * 4,
+	// The same words as 936 float32 values each, for comparison.
+	float32VectorBytes: index.size * WORD_DIMENSIONS * 4,
 	buildMs,
 	seal: Object.fromEntries(
 		perCipher.map((p) => [p.name, { sealMs: p.sealMs, openMs: p.openMs }]),

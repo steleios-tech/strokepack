@@ -21,9 +21,9 @@ specific than `TAG_MISMATCH` for files that carry a valid tag).
 ## Build and test
 
 Both builds compile the same `src/main/java` and `src/test/java` with
-`--release 24 -Xlint:all -Werror` and run the same JUnit 5 suite (204 tests),
-including the conformance vectors in `docs/sfi/vectors.json` for both cipher
-suites. `JAVA_HOME` must point at JDK 24 or newer (Maven's enforcer and the
+`--release 24 -Xlint:all -Werror` and run the same JUnit 5 suite,
+including the conformance vectors in `docs/sfi/vectors.json` for every cipher
+suite and the shared key-file cases. `JAVA_HOME` must point at JDK 24 or newer (Maven's enforcer and the
 Gradle toolchain refuse anything older; Gradle never downloads a JDK).
 
 ```sh

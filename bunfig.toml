@@ -1,4 +1,3 @@
 [test]
-# Only lang's own tests: survey_go_test/out holds an unpacked program
-# with its own (vitest) test files, run by survey_go_test/verify.ts.
+# The TypeScript tests live in tests/; fleet/ has its own bunfig.toml.
 root = "tests"

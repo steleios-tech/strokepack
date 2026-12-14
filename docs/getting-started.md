@@ -1,14 +1,14 @@
 # Getting started with strokepack
 
-This walkthrough takes about five minutes. You build strokepack from source, make a key, pack a file into strokes, unpack it, sign a pack and verify it, and then run the test suites. For every command and option, see the [CLI reference](cli.md). For the file layouts, see [the pack format](pack-format.md).
+This walkthrough builds strokepack from source, makes a key, packs a file into strokes, unpacks it, signs a pack and verifies it, and then runs the test suites. For every command and option, see the [CLI reference](cli.md). For the file layouts, see [the pack format](pack-format.md).
 
 ## Prerequisites
 
-- **Rust**, stable channel, installed with rustup from https://rustup.rs. The crate uses the 2024 edition, so you need a recent stable compiler.
+- **Rust**, installed with rustup from https://rustup.rs. The repository pins Rust 1.99.1, and rustup installs it on first use.
 - **Bun**, from https://bun.sh. You need it only for the TypeScript side of the repository and its tests. The `strokepack` binary does not need it.
 - **Git**, to get the source.
 
-> The file `tools/strokepack/rust-toolchain.toml` selects the `stable` channel for your platform. On Windows without the MSVC build tools, use the GNU toolchain instead: `rustup override set stable-x86_64-pc-windows-gnu` inside `tools/strokepack`.
+> The file `tools/strokepack/rust-toolchain.toml` selects Rust 1.99.1 for your platform. On Windows without the MSVC build tools, use the GNU toolchain of the same release instead: `rustup override set 1.99.1-x86_64-pc-windows-gnu` inside `tools/strokepack`.
 
 ## 1. Build
 
@@ -49,7 +49,7 @@ strokepack pack app.toml app.spk
 The output is plain text made of the three strokes `\`, `|` and `/`, six per byte:
 
 ```text
-\|\\\/ \\//// \\//|\ \\\\\| \\\\\| \\|\|| ...
+\|\\\/ \\//// \\//|\ \\\\\/ \\\\\| \\|\|| ...
 ```
 
 Unpack it again. `-` writes the result to stdout:
@@ -99,7 +99,7 @@ Encryption keys are shared: any device that can decrypt a pack can also make one
 strokepack sign-keygen ./keys/release.sign ./keys/release.pub
 ```
 
-This makes a **hybrid** key pair (Ed25519 + ML-DSA-65). Add `--ml-dsa-87` for Ed25519 + ML-DSA-87 (NIST security category 5), or `--classic` for Ed25519 only. Every other command reads the level from the key file.
+This makes a **hybrid** key pair (Ed25519 + ML-DSA-65). Add `--ml-dsa-87` for Ed25519 + ML-DSA-87 (NIST security category 5), `--pure-ml-dsa-87` for ML-DSA-87 alone (CNSA 2.0), or `--classic` for Ed25519 only. Every other command reads the level from the key file.
 
 Sign while you pack:
 
@@ -113,9 +113,9 @@ Verify while you unpack. With a verify key set, an unsigned pack, or one signed 
 strokepack unpack app-v2.spk - --verify-key ./keys/release.pub
 ```
 
-The log line reports `"signature":"verified"` and `"signature_scheme":"ed25519+ml-dsa-65"` (`ed25519+ml-dsa-87` with ML-DSA-87 keys).
+The log line reports `"signature":"verified"` and `"signature_scheme":"ed25519+ml-dsa-65"` (`ed25519+ml-dsa-87` with hybrid ML-DSA-87 keys, `ml-dsa-87` with pure ones).
 
-Packs hash with SHA-256 by default. For SHA-384 or SHA-512 (for example, to use the CNSA 2.0 algorithms), add `--hash sha384` or `--hash sha512` when you pack, and `--min-hash` on the device to refuse anything weaker:
+Packs hash with SHA-384 by default, the hash CNSA 2.0 specifies. For SHA-512, add `--hash sha512` when you pack, and `--min-hash` on the device to refuse anything weaker:
 
 ```bash
 strokepack pack app.toml app-v3.spk --encrypt --release 3 --hash sha512 --sign-key ./keys/release.sign
