@@ -6,7 +6,7 @@ import {
 	timingSafeEqual,
 } from "node:crypto";
 import { ValidationError } from "../../domain/validation.ts";
-import { BYTE_STATES, TRITS_PER_BYTE } from "./Trits.ts";
+import { BYTE_STATES, TRITS_PER_BYTE } from "../flat/Trits.ts";
 
 export const KEY_BYTES = 32;
 export const NONCE_BYTES = 12;
