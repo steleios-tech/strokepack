@@ -181,6 +181,16 @@ jobs:
           version=$(sed -n 's#.*gradle-\([0-9.]*\)-bin\.zip#\1#p' gradle/wrapper/gradle-wrapper.properties)
           expected=$(curl -sSfL "https://services.gradle.org/distributions/gradle-${version}-wrapper.jar.sha256")
           echo "${expected}  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+      - name: Download Maven (retried; the wrapper checks its pinned checksum)
+        # Maven Central sometimes refuses GitHub's machines for a moment. Both
+        # Java projects pin the same Maven, so one download serves both.
+        run: |
+          for wait in 10 30 60 120 0; do
+            if sh tools/sfi/java/mvnw --version; then exit 0; fi
+            echo "::warning::Maven download failed; trying again in ${wait}s"
+            sleep "$wait"
+          done
+          exit 1
       - name: Java reader (Maven and Gradle; distributions are checksum-pinned)
         working-directory: tools/sfi/java
         run: |

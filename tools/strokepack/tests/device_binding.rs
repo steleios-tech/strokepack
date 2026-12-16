@@ -20,6 +20,9 @@
 //! 5. The documented limit: with a device key but no counter, an older copy
 //!    of the device's own files is still accepted.
 
+mod common;
+
+use common::make_executable;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -331,11 +334,7 @@ fn write_helper(s: &Scratch, n: usize, lie: bool) {
             "#!/bin/sh\nf=\"$(dirname \"$0\")/helper-$2.txt\"\n[ -f \"$f\" ] || echo 0 > \"$f\"\nv=$(cat \"$f\")\n{advance}echo \"$v\"\n"
         );
         fs::write(&p, body).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        make_executable(&p);
     }
 }
 
@@ -708,11 +707,7 @@ fn write_hw_helper(dir: &Path, name: &str, key: u8) -> PathBuf {
             ),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        make_executable(&p);
         p
     }
 }
@@ -726,11 +721,7 @@ fn write_broken_helper(dir: &Path) -> PathBuf {
     };
     let p = dir.join(name);
     fs::write(&p, body).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    make_executable(&p);
     p
 }
 
