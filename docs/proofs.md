@@ -4,7 +4,7 @@ The core claims of the project are machine-checked in Lean 4 with Mathlib. The p
 
 ## What is proved
 
-The library is `Formal`, built from fifteen files in `formal/Formal/`. `formal/Formal.lean` imports them all.
+The library is `Formal`, built from twenty-six files in `formal/Formal/`. `formal/Formal.lean` imports them all.
 
 | File | What it proves |
 | --- | --- |
@@ -23,6 +23,17 @@ The library is `Formal`, built from fifteen files in `formal/Formal/`. `formal/F
 | `FleetScenario.lean` | A mixed fleet at different stages, joining `Schemes.lean`, `Hashes.lean`, `Manifest.lean` and `Trust.lean`: a release offered in every scheme serves every device, a post-quantum device takes only packs of its own scheme (a pure ML-DSA-87 device only pure ones), a device's minimum hash suite is respected, a device no variant covers takes nothing, and a replayed manifest is refused. Concrete fleets check root catch-up, skips, gaps, thieves, self-signed roots, rollback, expiry, bad signatures and an unset clock. The scenario of `fleet_stages.rs` is run through the model. |
 | `Slots.lean` | A/B slots and the monotonic counter, mirroring `slots.rs` and `binding.rs`: the floor never goes down and every change raises the generation; nothing below the floor is installed and an install never touches the committed slot; only a started trial is committed, within the starts it was given; only an installed slot at or above the floor runs; the record's rules hold after every change. With a counter, a copy of any earlier record and a deleted record are refused, and power loss between the record write and the counter raise leaves a working device. With a device key, another device's record is refused. The record's MAC is assumed, not modelled. |
 | `Blocks.lean` | Hilbert-ordered block skipping is exact: the block bound is sound, every word in a skipped block would be rejected by the linear scan, and skipping leaves the same k best. |
+| `Bundle.lean` | The 21-bit and radix-243 packing of the v0.3.0 research bundle, and the limits of its bytecode check. |
+| `Donut.lean` | Sphere, donut and flat angles: what each keeps and loses. |
+| `Atlas.lean` | The equal-area atlas: strip and polar disks, and the donut between them. |
+| `LeastCurved.lean` | Which donut to unroll, and cutting the sphere into bars. |
+| `PointMatch.lean` | One-to-one, area-keeping matching between sphere, donut and flat strip. |
+| `Limits.lean` | Limits of the packing, the 2D trace and 16.16 numbers, and the integer donut addresses. |
+| `DonutSearch.lean` | How stroke pairs score on any two planes, and the integer tests used for ranking. |
+| `Alignment.lean` | Why the word index lines the planes up: the same letters score 1 in every language, and only the same letters do; the integer ranking is exact. |
+| `SealedIndex.lean` | The stroke arithmetic of the encrypted word index file. AES, HKDF and HMAC are assumed, not proved. |
+| `DonutBlocks.lean` | Skipping a block of the word index never changes the results. |
+| `Audit.lean` | No theorems: the build fails if a listed word index theorem rests on more than Lean's standard axioms. |
 
 Two more files sit outside the `Formal` library:
 

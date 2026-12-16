@@ -38,6 +38,7 @@ if (TOOLCHAIN !== "" && !/^[A-Za-z0-9._-]{1,64}$/.test(TOOLCHAIN)) {
 const CARGO = TOOLCHAIN === "" ? ["cargo"] : ["cargo", `+${TOOLCHAIN}`];
 const RUSTC = TOOLCHAIN === "" ? ["rustc"] : ["rustc", `+${TOOLCHAIN}`];
 const LINUX_PY = "/tmp/sfi-py/bin/python";
+const LINUX_PY3 = "/tmp/sfi-py3/bin/python";
 
 interface Ran {
 	code: number;
@@ -183,13 +184,13 @@ function parseBunJUnit(xml: string, prefix: string): TestResult[] {
 	return results;
 }
 
-function parseGo(out: string): TestResult[] {
+function parseGo(out: string, prefix = "go"): TestResult[] {
 	const results: TestResult[] = [];
 	for (const line of out.split("\n")) {
 		const m = line.match(/^\s*--- (PASS|FAIL|SKIP): (\S+)/);
 		if (m?.[1] && m[2]) {
 			results.push({
-				id: `go::${m[2]}`,
+				id: `${prefix}::${m[2]}`,
 				status: m[1] === "PASS" ? "pass" : m[1] === "FAIL" ? "fail" : "skip",
 			});
 		}
@@ -299,6 +300,7 @@ function fingerprint(): { sha256: string; files: number } {
 		"tools/sfi/java/src",
 		"formal/Formal",
 		"docs/sfi/vectors.json",
+		"tools/sfi-v3",
 	];
 	const skip = new Set([
 		"node_modules",
@@ -307,6 +309,10 @@ function fingerprint(): { sha256: string; files: number } {
 		".lake",
 		"__pycache__",
 		"vendor",
+		".mypy_cache",
+		".ruff_cache",
+		".pytest_cache",
+		".phpunit.cache",
 	]);
 	const files: string[] = [];
 	const walk = (p: string) => {
@@ -334,6 +340,117 @@ function fingerprint(): { sha256: string; files: number } {
 		);
 	}
 	return { sha256: h.digest("hex"), files: files.length };
+}
+
+/** The libraries for word index files (docs/index-format.md). */
+const WORD_INDEX = "tools/sfi-v3";
+
+function wordIndexGates(): Gate[] {
+	const fmt = run(["gofmt", "-l", "."], `${WORD_INDEX}/go`);
+	return [
+		gate(
+			"rustfmt (word index library)",
+			"cargo fmt --check",
+			run([...CARGO, "fmt", "--check"], `${WORD_INDEX}/rust`),
+		),
+		gate(
+			"clippy -D warnings (word index library)",
+			"cargo clippy --locked --all-targets -- -D warnings",
+			run(
+				[
+					...CARGO,
+					"clippy",
+					"--locked",
+					"--all-targets",
+					"--",
+					"-D",
+					"warnings",
+				],
+				`${WORD_INDEX}/rust`,
+			),
+		),
+		gate(
+			"go vet (word index library)",
+			"go vet ./...",
+			run(["go", "vet", "./..."], `${WORD_INDEX}/go`),
+		),
+		gate("gofmt (word index library)", "gofmt -l .", {
+			...fmt,
+			code: fmt.code === 0 && fmt.out.trim() === "" ? 0 : 1,
+		}),
+		gate(
+			"PHPStan (word index library)",
+			"php vendor/bin/phpstan analyse",
+			run(
+				["php", "vendor/bin/phpstan", "analyse", "--no-progress"],
+				`${WORD_INDEX}/php`,
+			),
+		),
+	];
+}
+
+function wordIndexSuites(): Suite[] {
+	const name = "Word index library";
+	const fresh = (path: string) => {
+		mkdirSync(join(ROOT, "reports"), { recursive: true });
+		rmSync(path, { force: true });
+		return path;
+	};
+	const read = (path: string) =>
+		existsSync(path) ? readFileSync(path, "utf8") : "";
+
+	const rust = cargoTests(`${WORD_INDEX}/rust`, "sfi3-rust", 900_000);
+	const go = run(["go", "test", "-v", "./..."], `${WORD_INDEX}/go`);
+	const pyXml = fresh(join(ROOT, "reports", `.pytest-${OS}.xml`));
+	const py = run(
+		[
+			IS_WINDOWS ? "python" : LINUX_PY3,
+			"-m",
+			"pytest",
+			"-q",
+			`--junitxml=${pyXml}`,
+		],
+		`${WORD_INDEX}/python`,
+	);
+	const phpXml = fresh(join(ROOT, "reports", `.phpunit3-${OS}.xml`));
+	const php = run(
+		["php", "vendor/bin/phpunit", "--log-junit", phpXml],
+		`${WORD_INDEX}/php`,
+	);
+	const javaDir = join(ROOT, WORD_INDEX, "java");
+	const java = run(
+		IS_WINDOWS
+			? [
+					"cmd",
+					"/c",
+					join(javaDir, "mvnw.cmd"),
+					"-B",
+					"-ntp",
+					"clean",
+					"verify",
+				]
+			: ["sh", "./mvnw", "-B", "-ntp", "clean", "verify"],
+		`${WORD_INDEX}/java`,
+	);
+	const javaRes = join(javaDir, "target", "surefire-reports");
+	const javaTests = existsSync(javaRes)
+		? readdirSync(javaRes)
+				.filter((f) => f.endsWith(".xml"))
+				.flatMap((f) => parseJUnit(read(join(javaRes, f)), "java3/"))
+		: [];
+	return [
+		suite(name, "Rust", "cargo test --locked", rust.ran, rust.tests),
+		suite(name, "Go", "go test -v ./...", go, parseGo(go.out, "go3")),
+		suite(name, "Python", "pytest", py, parseJUnit(read(pyXml), "python3/")),
+		suite(
+			name,
+			"PHP",
+			"php vendor/bin/phpunit",
+			php,
+			parseJUnit(read(phpXml), "php3/"),
+		),
+		suite(name, "Java", "./mvnw verify", java, javaTests),
+	];
 }
 
 function collect(): RunRecord {
@@ -417,6 +534,8 @@ function collect(): RunRecord {
 			code: fmt.code === 0 && fmt.out.trim() === "" ? 0 : 1,
 		}),
 	);
+
+	gates.push(...wordIndexGates());
 
 	step("strokepack: release build (the TypeScript and fleet suites drive it)");
 	gates.push(
@@ -542,6 +661,9 @@ function collect(): RunRecord {
 				)
 		: [];
 	suites.push(suite("SFI reader", "Java", "./gradlew test", r, javaTests));
+
+	step("word index libraries (Rust, Go, Python, PHP, Java)");
+	suites.push(...wordIndexSuites());
 
 	step("Lean 4 proofs");
 	const lake = join(

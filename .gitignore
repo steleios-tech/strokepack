@@ -49,6 +49,10 @@ __pycache__/
 *.pyc
 .venv/
 tools/sfi/php/vendor/
+tools/sfi-v3/php/vendor/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
 tools/sfi/php/.phpunit.cache/
 tools/sfi/php/composer.phar
 tools/sfi/java/build/

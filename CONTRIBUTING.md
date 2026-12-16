@@ -36,17 +36,17 @@ To reproduce a finding or check your own copy, run the same gates as CI, in the 
 ```bash
 # 1. Lint and format
 bunx biome ci .
-for c in tools/strokepack tools/sfi/rust; do
+for c in tools/strokepack tools/sfi/rust tools/sfi-v3/rust; do
   (cd "$c" && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings)
 done
-(cd tools/sfi/go && test -z "$(gofmt -l .)" && go vet ./...)
+for m in tools/sfi/go tools/sfi-v3/go; do (cd "$m" && test -z "$(gofmt -l .)" && go vet ./...); done
 
 # 2. Type check
 bunx tsc --noEmit
 
 # 3. Tests (the TypeScript tests drive the release binary)
-for c in tools/strokepack tools/sfi/rust; do (cd "$c" && cargo test --locked); done
-(cd tools/sfi/go && go test ./...)
+for c in tools/strokepack tools/sfi/rust tools/sfi-v3/rust; do (cd "$c" && cargo test --locked); done
+for m in tools/sfi/go tools/sfi-v3/go; do (cd "$m" && go test ./...); done
 (cd tools/strokepack && cargo build --release --locked)
 bun test
 (cd fleet && bun test)
@@ -55,16 +55,23 @@ python3 -m venv /tmp/sfi-py
 /tmp/sfi-py/bin/python -m unittest discover -s tools/sfi/python
 (cd tools/sfi/php && composer install && php vendor/bin/phpunit)
 (cd tools/sfi/java && ./mvnw -B -q test && ./gradlew -q test)
+python3 -m venv /tmp/sfi-py3
+/tmp/sfi-py3/bin/pip install --require-hashes --only-binary :all: -r tools/sfi-v3/python/requirements.txt -r tools/sfi-v3/python/requirements-test.txt
+(cd tools/sfi-v3/python && /tmp/sfi-py3/bin/python -m pytest -q)
+(cd tools/sfi-v3/php && composer install && php vendor/bin/phpstan analyse && php vendor/bin/phpunit)
+(cd tools/sfi-v3/java && sh ./mvnw -B -q verify)
 
 # 4. Proofs
 (cd formal && lake build Formal)
 
 # 5. Dependency audit
-for c in tools/strokepack tools/sfi/rust; do (cd "$c" && cargo audit --deny warnings); done
-(cd tools/sfi/go && govulncheck ./...)
+for c in tools/strokepack tools/sfi/rust tools/sfi-v3/rust; do (cd "$c" && cargo audit --deny warnings); done
+for m in tools/sfi/go tools/sfi-v3/go; do (cd "$m" && govulncheck ./...); done
 bun audit
-(cd tools/sfi/php && composer audit --locked)
-pip-audit --strict --require-hashes --disable-pip -r tools/sfi/python/requirements.txt
+for p in tools/sfi/php tools/sfi-v3/php; do (cd "$p" && composer audit --locked); done
+for r in sfi/python/requirements.txt sfi-v3/python/requirements.txt sfi-v3/python/requirements-test.txt; do
+  pip-audit --strict --require-hashes --disable-pip -r "tools/$r"
+done
 ```
 
 `bun run tools/report/collect.ts` runs the lint, type, test and proof gates (not the audits) and records the results in `reports/results-<windows|linux>.json`; `bun run tools/report/render.ts` turns the records of one or both platforms into `reports/test-report.html`. On Windows without the MSVC build tools, set `REPORT_CARGO_TOOLCHAIN=1.99.1-x86_64-pc-windows-gnu` so every cargo call uses the GNU toolchain, with MinGW-w64 (`gcc`, `dlltool`) on the PATH.

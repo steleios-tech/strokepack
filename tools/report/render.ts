@@ -151,7 +151,9 @@ function method(): string {
 <p>From a clean clone, with the toolchains listed in section 3:</p>
 <pre><code>bun install --frozen-lockfile
 (cd tools/sfi/php &amp;&amp; composer install)
+(cd tools/sfi-v3/php &amp;&amp; composer install)
 python3 -m venv /tmp/sfi-py &amp;&amp; /tmp/sfi-py/bin/pip install --require-hashes -r tools/sfi/python/requirements.txt
+python3 -m venv /tmp/sfi-py3 &amp;&amp; /tmp/sfi-py3/bin/pip install --require-hashes -r tools/sfi-v3/python/requirements.txt -r tools/sfi-v3/python/requirements-test.txt
 (cd formal &amp;&amp; lake exe cache get)    # Mathlib's prebuilt cache
 bun run tools/report/collect.ts       # every suite and gate on this machine
 bun run tools/report/render.ts        # writes reports/test-report.html</code></pre>

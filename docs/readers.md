@@ -1,5 +1,7 @@
 # SFI readers
 
+> This page covers version 2 files, with one language per file. For the word index added in 0.1.1, with all languages in one file, see [word-index.md](word-index.md).
+
 A Sealed Flat Index (SFI) file holds a word list on one language plane, encrypted so that the ciphertext is still a stroke stream. The project ships readers in six languages: TypeScript (the reference), Python, Go, Rust, PHP and Java. Each one opens a file in memory, checks its tag before decrypting, and searches it with the exact integer ranking. This page shows how to build and test each reader and how to call it. The file format itself is specified in [sfi/README.md](sfi/README.md).
 
 ## What every reader does

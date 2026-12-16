@@ -13,6 +13,7 @@
 			"!tools/sfi/java/.gradle",
 			"!tools/sfi/php/vendor",
 			"!tools/sfi/php/.phpunit.cache",
+			"!tools/sfi-v3/php/vendor",
 			"!**/*.md"
 		]
 	},

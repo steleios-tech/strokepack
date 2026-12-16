@@ -1,5 +1,8 @@
 # Sealed Flat Index (SFI) format, version 2
 
+Version 3, with all languages in one file, is described in
+[index-format.md](../index-format.md). Both are supported.
+
 An SFI file holds a word list flattened onto one language plane of the
 sphere, encrypted so that the ciphertext is still a stroke stream. Any
 language can read and write it with standard primitives: SHA-256,

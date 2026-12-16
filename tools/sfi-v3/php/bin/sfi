@@ -1,0 +1,13 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Strokepack\Sfi\Command;
+
+require __DIR__ . '/../vendor/autoload.php';
+
+$keyPath = getenv('INDEX_KEY_FILE');
+$command = new Command($keyPath === false ? null : $keyPath, STDOUT, STDERR);
+$args = $_SERVER['argv'] ?? [];
+exit($command->run(array_values(array_filter(array_slice(is_array($args) ? $args : [], 1), is_string(...)))));

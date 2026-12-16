@@ -44,7 +44,7 @@ env:
   # The same pinned release as the rust-toolchain.toml files.
   RUSTUP_TOOLCHAIN: "1.99.1"
   CARGO_TERM_COLOR: always
-  RUST_CRATES: "tools/strokepack tools/sfi/rust"
+  RUST_CRATES: "tools/strokepack tools/sfi/rust tools/sfi-v3/rust"
   # Go modules are found from their go.mod files (a step fails if none).
 
 jobs:
@@ -152,12 +152,24 @@ jobs:
           python -m venv /tmp/sfi-py
           /tmp/sfi-py/bin/pip install --require-hashes --only-binary :all: -r tools/sfi/python/requirements.txt
           /tmp/sfi-py/bin/python -m unittest discover -s tools/sfi/python
+      - name: Python word index library (hash-pinned wheels only)
+        run: |
+          python -m venv /tmp/sfi-py3
+          /tmp/sfi-py3/bin/pip install --require-hashes --only-binary :all: -r tools/sfi-v3/python/requirements.txt -r tools/sfi-v3/python/requirements-test.txt
+          (cd tools/sfi-v3/python && /tmp/sfi-py3/bin/python -m pytest -q)
       - name: PHP reader (runner's PHP and Composer, locked dependencies)
         working-directory: tools/sfi/php
         run: |
           php --version
           composer validate --strict
           composer install --no-interaction --no-progress --prefer-dist
+          php vendor/bin/phpunit
+      - name: PHP word index library
+        working-directory: tools/sfi-v3/php
+        run: |
+          composer validate --strict
+          composer install --no-interaction --no-progress --prefer-dist
+          php vendor/bin/phpstan analyse --no-progress
           php vendor/bin/phpunit
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -174,6 +186,9 @@ jobs:
         run: |
           ./mvnw -B -q test
           ./gradlew -q test
+      - name: Java word index library
+        working-directory: tools/sfi-v3/java
+        run: sh ./mvnw -B -q verify
 
   audit:
     # Runs on every push and pull request after the tests, and alone on the
@@ -216,6 +231,9 @@ jobs:
       - name: composer audit (PHP reader)
         working-directory: tools/sfi/php
         run: composer audit --locked
+      - name: composer audit (PHP word index library)
+        working-directory: tools/sfi-v3/php
+        run: composer audit --locked
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -224,7 +242,9 @@ jobs:
           python -m venv /tmp/audit
           /tmp/audit/bin/pip install "pip-audit==$PIP_AUDIT_VERSION"
           /tmp/audit/bin/pip-audit --strict --require-hashes --disable-pip -r tools/sfi/python/requirements.txt
-      # The Java reader has no runtime dependencies (JUnit is test-only), so
+          /tmp/audit/bin/pip-audit --strict --require-hashes --disable-pip -r tools/sfi-v3/python/requirements.txt
+          /tmp/audit/bin/pip-audit --strict --require-hashes --disable-pip -r tools/sfi-v3/python/requirements-test.txt
+      # The Java readers have no runtime dependencies (JUnit is test-only), so
       # there is nothing to audit there.
 
   proofs:

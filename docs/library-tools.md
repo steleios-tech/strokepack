@@ -8,6 +8,7 @@ This page explains how to set up the word list, and documents every script. For 
 - [language-planes.md](language-planes.md): how characters are assigned to planes, and the plane list.
 - [sfi/README.md](sfi/README.md): the SFI file format and its cipher suites.
 - [readers.md](readers.md): SFI readers in six languages.
+- [word-index.md](word-index.md): similarity search across languages with `bun run index`.
 - [hilbert-order.md](hilbert-order.md): the Hilbert word order for the flat index.
 - [typescript-api.md](typescript-api.md): the TypeScript wrapper around the `strokepack` binary (a separate part of `src/`, not covered here).
 
