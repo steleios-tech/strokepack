@@ -15,7 +15,7 @@
   <a href="https://strokepack.io">Website</a> ·
   <a href="docs/getting-started.md">Getting started</a> ·
   <a href="docs/cli.md">CLI reference</a> ·
-  <a href="docs/releases/0.1.1.md">Release notes</a> ·
+  <a href="docs/releases/0.1.2.md">Release notes</a> ·
   <a href="docs/security.md">Security model</a> ·
   <a href="LICENSE">Apache-2.0</a>
 </p>
@@ -33,21 +33,44 @@ strokepack packs a release into an archive written as base-3 "strokes" (`\` `|` 
 
 Open source under the Apache License 2.0. Built in Rust.
 
-## What's new in 0.1.1
+## What's new in 0.1.2
 
-A better stroke model for [word search](docs/word-index.md). Nothing from 0.1.0 is removed, and its file formats are unchanged.
+- **Find mistyped words.** The [word index](docs/word-index.md) has a new search, `typed`, for words that people type. For real misspellings from Wikipedia, the right word is in the first 10 results 98% of the time, against 27% with the search in 0.1.1.
+- **Index files open faster:** 5.7 times in TypeScript, and 1.4 to 1.8 times in Rust, Go, Python, PHP and Java.
+- **Install it with one command:** from crates.io, PyPI or npm.
 
-- **Languages are aligned.** The same word scores exactly 1 in all 46 languages, and one index can mix them with emoji, math and special characters.
-- **Faster searches, smaller files.** On 370,089 English words, a typical search takes 1.9 ms, against 25 to 42 ms with the 0.1.0 default. The encrypted file is 38% smaller. Building and opening an index take longer.
-- **Use it from your language.** TypeScript, Rust, Go, Python, PHP and Java each build, encrypt, open and search index files on their own.
-- **Small updates.** A device can rebuild its index from a word list change: adding 100 words to 100,000 took a signed, encrypted update of 7,109 bytes, instead of 754,318 for the whole index.
+Nothing from 0.1.1 is removed, and its files still work. The [release notes](docs/releases/0.1.2.md) have the measurements, the costs and the limits.
 
-The search compares spelling, not meaning. The [release notes](docs/releases/0.1.1.md) have every measurement, the costs and the limits.
+## Word lists on devices
+
+Devices in the field often need to look things up without a network: part names, fault codes, place names in many languages. strokepack keeps such a list in one encrypted file, and can update it over a slow link by sending only the words that changed. Adding 100 words to 100,000 took a signed, encrypted update of 7,109 bytes, instead of 754,318 for the whole index.
+
+One index can mix 46 languages with emoji, math and special characters. TypeScript, Rust, Go, Python, PHP and Java each build, encrypt, open and search index files on their own. The search compares spelling, not meaning.
+
+| Language | Install |
+| --- | --- |
+| Python | `pip install strokepack-sfi` |
+| Rust | `cargo add strokepack-sfi`, or `cargo install strokepack-sfi --locked` for the command |
+| JavaScript and TypeScript | `npm install strokepack-sfi` |
+| Go, PHP, Java | [copy the folder](docs/word-index.md#libraries) |
+
+Try it with Python and OpenSSL, in Bash:
+
+```bash
+python3 -m venv sfi-demo && . sfi-demo/bin/activate && pip install -q strokepack-sfi &&
+printf 'receive\nreceipt\nrecipe\ncafé\tfr\nशांति\thi\nмир\tru\n🚀\n' > words.txt &&
+(umask 077 && openssl rand -hex 32 > index.key) && export INDEX_KEY_FILE=index.key &&
+sfi build words.sfi words.txt &&
+sfi typed words.sfi recieve en 3
+```
+
+It builds an encrypted index and finds "receive" from the misspelling "recieve", which has 1 mistake.
 
 ## Quick start
 
 ```bash
-# Build (Rust 1.99.1, pinned; rustup installs it)
+# Install with `cargo install strokepack --locked`, or build it here
+# (Rust 1.99.1, pinned; rustup installs it):
 cargo build --release --manifest-path tools/strokepack/Cargo.toml
 alias strokepack="$PWD/tools/strokepack/target/release/strokepack"
 

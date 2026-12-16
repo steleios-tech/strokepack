@@ -11,16 +11,20 @@ byte[] file = SealedIndex.seal(index, key, Suite.SHA384);
 
 index = SealedIndex.open(file, key);
 List<Match> hits = index.search("chat", "fr", 10);
+List<TypedMatch> typed = index.searchTyped("chta", "fr", 10); // finds mistyped words
 ```
+
+`search` compares strokes at the same position. `searchTyped` is for words that people type: it puts the fewest mistakes first, where a mistake is a missing, extra or wrong letter, or two neighbours swapped. Its first call on an index also builds a letter tree.
 
 From the command line, in this folder:
 
 ```sh
 ./mvnw -B package          # Windows: mvnw.cmd -B package
 export INDEX_KEY_FILE=index.key
-java -jar target/sfi-0.1.1.jar build words.sfi words.txt en
-java -jar target/sfi-0.1.1.jar search words.sfi chat fr 10
-java -jar target/sfi-0.1.1.jar info words.sfi   # needs no key
+java -jar target/sfi-0.1.2.jar build words.sfi words.txt en
+java -jar target/sfi-0.1.2.jar search words.sfi chat fr 10
+java -jar target/sfi-0.1.2.jar typed words.sfi chta fr 10 # finds mistyped words
+java -jar target/sfi-0.1.2.jar info words.sfi   # needs no key
 ```
 
 The package step runs the tests, which need the repository. In a copied folder, add `-DskipTests`.

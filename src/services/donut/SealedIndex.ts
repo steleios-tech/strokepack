@@ -9,9 +9,8 @@ import {
 } from "../flat/Trits.ts";
 import { STROKE_COUNT } from "../TernaryStrokeEncoder.ts";
 import { MAX_WORD_LENGTH } from "../WordEmbeddingService.ts";
-import type { DonutCoordinates } from "./DonutCoordinates.ts";
+import { PLANE_STRIDE, type WordCoordinates } from "./DonutCoordinates.ts";
 import {
-	type DonutEntry,
 	DonutWordIndex,
 	MAX_ALPHABET,
 	MAX_INDEX_WORDS,
@@ -24,6 +23,7 @@ import {
 	SUITES,
 	type Suite,
 } from "./IndexCipher.ts";
+import { WordTable } from "./WordTable.ts";
 
 // The format is specified in docs/index-format.md.
 const MAGIC = [0x53, 0x46, 0x49]; // "SFI"
@@ -61,7 +61,7 @@ const byNumber = (a: number, b: number) => a - b;
 export class SealedIndex {
 	constructor(
 		private readonly cipher: IndexCipher,
-		private readonly coordinates: DonutCoordinates,
+		private readonly coordinates: WordCoordinates,
 		/** Must never repeat a nonce under one key. Tests pin it; nothing else should. */
 		private readonly newNonce: () => Uint8Array = IndexCipher.newNonce,
 	) {}
@@ -97,15 +97,18 @@ export class SealedIndex {
 		}
 		const strokes = unpackTrits(file.subarray(HEADER_BYTES, end), trits);
 		const nonce = file.subarray(13, 13 + NONCE_BYTES);
-		const entries = readStream(
+		const table = new WordTable();
+		readStream(
 			this.cipher.decrypt(suite, strokes, nonce),
 			words,
+			(codePoints, language) => {
+				const addresses = this.coordinates.addressesOf(codePoints, language);
+				if (!table.add(addresses, language)) {
+					throw new ValidationError("index file repeats a word");
+				}
+			},
 		);
-		const index = DonutWordIndex.build(this.coordinates, entries);
-		if (index.size !== words) {
-			throw new ValidationError("index file repeats a word");
-		}
-		return index;
+		return DonutWordIndex.of(this.coordinates, table);
 	}
 
 	/** What anyone can see without the key. Nothing here is verified yet. */
@@ -130,13 +133,10 @@ export class SealedIndex {
 }
 
 function writeStream(index: DonutWordIndex): Uint8Array {
-	const entries = Array.from({ length: index.size }, (_, i) => index.entry(i));
-	const languages = [...new Set(entries.map((e) => e.language))].sort();
-	const used = new Set<number>();
-	for (const { word } of entries) {
-		for (const ch of word) used.add(ch.codePointAt(0) as number);
-	}
-	const alphabet = [...used].sort(byNumber);
+	const { alphabet: addresses, chars, offsets, languages: own } = index.parts;
+	const languages = [...new Set(own)].sort();
+	const codePoints = [...addresses].map((address) => address % PLANE_STRIDE);
+	const alphabet = [...new Set(codePoints)].sort(byNumber);
 
 	const out = new TritWriter();
 	out.write(languages.length - 1, LANGUAGE_COUNT_TRITS);
@@ -151,20 +151,25 @@ function writeStream(index: DonutWordIndex): Uint8Array {
 	const characterAt = new Map(alphabet.map((cp, i) => [cp, i]));
 	const languageTrits = widthFor(languages.length);
 	const characterTrits = widthFor(alphabet.length);
-	for (const { word, language } of entries) {
-		const characters = [...word];
+	const numbers = codePoints.map((cp) => characterAt.get(cp) as number);
+	own.forEach((language, i) => {
+		const start = offsets[i] as number;
+		const end = offsets[i + 1] as number;
 		out.write(languageAt.get(language) as number, languageTrits);
-		out.write(characters.length - 1, LENGTH_TRITS);
-		for (const ch of characters) {
-			const at = characterAt.get(ch.codePointAt(0) as number) as number;
-			out.write(at, characterTrits);
+		out.write(end - start - 1, LENGTH_TRITS);
+		for (let k = start; k < end; k++) {
+			out.write(numbers[chars[k] as number] as number, characterTrits);
 		}
-	}
+	});
 	return out.toTrits();
 }
 
 /** Every field is bounds-checked: a valid tag proves who wrote it, not that it is right. */
-function* readStream(plain: Uint8Array, words: number): Generator<DonutEntry> {
+function readStream(
+	plain: Uint8Array,
+	words: number,
+	onWord: (codePoints: number[], language: string) => void,
+): void {
 	const bad = (reason: string) => new ValidationError(`index file: ${reason}`);
 	const input = new TritReader(plain);
 
@@ -185,7 +190,7 @@ function* readStream(plain: Uint8Array, words: number): Generator<DonutEntry> {
 		languages.push(code);
 	}
 
-	const alphabet: string[] = [];
+	const alphabet: number[] = [];
 	const alphabetCount = input.read(ALPHABET_COUNT_TRITS) + 1;
 	if (alphabetCount > MAX_ALPHABET) throw bad("too many characters");
 	let previous = -1;
@@ -193,7 +198,7 @@ function* readStream(plain: Uint8Array, words: number): Generator<DonutEntry> {
 		const cp = input.read(STROKE_COUNT);
 		// A surrogate could join its other half into a second encoding of a word.
 		if (!isScalarValue(cp) || cp <= previous) throw bad("bad character list");
-		alphabet.push(String.fromCodePoint(cp));
+		alphabet.push(cp);
 		previous = cp;
 	}
 
@@ -204,13 +209,13 @@ function* readStream(plain: Uint8Array, words: number): Generator<DonutEntry> {
 		const length = input.read(LENGTH_TRITS) + 1;
 		if (language === undefined) throw bad("bad language number");
 		if (length > MAX_WORD_LENGTH) throw bad("word is too long");
-		let word = "";
+		const word = new Array<number>(length);
 		for (let k = 0; k < length; k++) {
-			const ch = alphabet[input.read(characterTrits)];
-			if (ch === undefined) throw bad("bad character number");
-			word += ch;
+			const cp = alphabet[input.read(characterTrits)];
+			if (cp === undefined) throw bad("bad character number");
+			word[k] = cp;
 		}
-		yield { word, language };
+		onWord(word, language);
 	}
 	if (input.remaining !== 0) throw bad("strokes left over");
 }

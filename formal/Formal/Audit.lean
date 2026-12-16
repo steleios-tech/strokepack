@@ -8,6 +8,7 @@ import Formal.DonutSearch
 import Formal.Alignment
 import Formal.SealedIndex
 import Formal.DonutBlocks
+import Formal.Mistakes
 
 /-! Fails the build if a listed theorem rests on anything beyond Lean's three standard axioms
 (so no unfinished proof and no `native_decide`). -/
@@ -50,3 +51,7 @@ open StrokepackV2 StrokepackV2.Donut StrokepackV2.Atlas StrokepackV2.LeastCurved
   SealedIndex.five_trits_one_byte SealedIndex.fields_fit SealedIndex.field_roundtrip
   SealedIndex.counter_never_wraps
   DonutBlocks.word_le_block DonutBlocks.skip_iff DonutBlocks.skip_exact
+  Mistakes.cell Mistakes.neighbours Mistakes.length_gap Mistakes.least_never_falls
+  Mistakes.shared_start Mistakes.drop_exact Mistakes.stop_exact Mistakes.carry_run
+  Mistakes.start_right Mistakes.newSame_right Mistakes.rise_fall Mistakes.step_right
+  Mistakes.counter_exact Mistakes.count_from_bits

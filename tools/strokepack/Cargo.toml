@@ -1,9 +1,15 @@
 [package]
 name = "strokepack"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
+description = "Signed, encrypted, post-quantum over-the-air updates that a device can check offline"
 license = "Apache-2.0"
 repository = "https://github.com/steleios-tech/strokepack"
+readme = "README.md"
+keywords = ["ota", "update", "signing", "post-quantum", "iot"]
+categories = ["command-line-utilities", "cryptography", "embedded"]
+# The tests need the rest of the repository.
+include = ["/src", "/README.md", "/LICENSE"]
 
 [dependencies]
 aes-gcm = "=0.11.1"

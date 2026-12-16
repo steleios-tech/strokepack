@@ -35,6 +35,9 @@ final class WordIndex implements \Countable, \IteratorAggregate
     /** @var ?list<Block> null until prepare() */
     private ?array $blocks = null;
 
+    /** Made by the first search that needs it. */
+    private ?LetterTree $tree = null;
+
     /** An empty index. build() and SealedIndexReader fill it. */
     public function __construct(private readonly PlaneTable $table) {}
 
@@ -138,17 +141,20 @@ final class WordIndex implements \Countable, \IteratorAggregate
                 $marks[] = $info->mark;
             }
         }
-        $rules = PlaneTable::resolve($language, $marks);
-        $context = implode(' ', $rules);
+        sort($marks);
+        $context = implode(' ', [$language, ...$marks]); // all that the planes depend on
+        $known = $this->positions[$context] ?? [];
         $word = 'w';
         foreach ($characters as $character) {
-            $word .= $this->positions[$context][$character] ??= $this->position($character, $rules);
+            $word .= $known[$character] ?? $this->positions[$context][$character]
+                ??= $this->position($character, PlaneTable::resolve($language, $marks));
         }
         if (isset($this->words[$word])) {
             throw SfiException::badContents('repeats a word');
         }
         $this->words[$word] = $language;
         $this->blocks = null;
+        $this->tree = null;
     }
 
     /** @param array<string, string> $rules */
@@ -231,9 +237,7 @@ final class WordIndex implements \Countable, \IteratorAggregate
      */
     public function searchCounted(string $word, string $language, int $limit): array
     {
-        if ($limit < 1 || $limit > self::MAX_RESULTS) {
-            throw SfiException::invalidArgument('limit must be 1-1000');
-        }
+        self::checkLimit($limit);
         $query = $this->table->locate($word, $language);
         $characters = $this->characters();
         $rows = [];
@@ -259,19 +263,84 @@ final class WordIndex implements \Countable, \IteratorAggregate
             for (; $i < count($scores) && Score::bestFirst($first, $scores[$i][0]) === 0; $i++) {
                 [$score, $words] = $scores[$i];
                 foreach ($words as $found) {
-                    $ties[] = [$this->offPlane($found, $query), $this->text($found), $this->words[$found], $score];
+                    $ties[] = [0, $this->offPlane($found, $query), $this->text($found), $this->words[$found], $score];
                 }
             }
-            // Comparing UTF-8 byte by byte gives code point order.
-            usort($ties, static fn(array $a, array $b): int => $a[0] <=> $b[0]
-                ?: strcmp($a[1], $b[1])
-                ?: strcmp($a[2], $b[2]));
-            foreach (array_slice($ties, 0, $limit - count($matches)) as [, $text, $own, $score]) {
+            usort($ties, self::compareTies(...));
+            foreach (array_slice($ties, 0, $limit - count($matches)) as [, , $text, $own, $score]) {
                 $cosine = $score->cosine(count($query));
                 $matches[] = new SearchMatch($text, $own, $score->equal, $score->near, $cosine);
             }
         }
         return [$matches, $scored];
+    }
+
+    private static function checkLimit(int $limit): void
+    {
+        if ($limit < 1 || $limit > self::MAX_RESULTS) {
+            throw SfiException::invalidArgument('limit must be 1-1000');
+        }
+    }
+
+    /**
+     * The $limit (1-1000) words that $word is most likely a typing of, best
+     * first: the fewest mistakes, then the same first letter, then the fewest
+     * wrong letters, then as search() orders words that score the same. Letters
+     * are compared without their language.
+     *
+     * @return list<TypedMatch>
+     */
+    public function searchTyped(string $word, string $language, int $limit = 10): array
+    {
+        self::checkLimit($limit);
+        $query = $this->table->locate($word, $language);
+        $positions = [];
+        foreach ($query as $i => [$character]) {
+            $positions[$character] = ($positions[$character] ?? 0) | 1 << $i;
+        }
+        $masks = array_map(static fn(array $letter): int => $positions[$letter[0]] ?? 0, $this->letters);
+        $this->tree ??= new LetterTree(array_keys($this->words));
+        $typed = new MistypedQuery($masks, count($query));
+
+        // The cheap rules first, to leave few words for the others.
+        $groups = [];
+        foreach ($typed->nearest($this->tree, min($limit, count($this->words))) as [$mistakes, $i]) {
+            $found = $this->tree->words[$i];
+            $otherStart = 1 - ($masks[ord($found[1]) << 8 | ord($found[2])] & 1);
+            $groups[2 * $mistakes + $otherStart][] = $found;
+        }
+        ksort($groups);
+        $matches = [];
+        foreach ($groups as $group => $words) {
+            $ties = [];
+            foreach ($words as $found) {
+                $ties[] = [
+                    $typed->wrongLetters($found),
+                    $this->offPlane($found, $query),
+                    $this->text($found),
+                    $this->words[$found],
+                ];
+            }
+            usort($ties, self::compareTies(...));
+            foreach ($ties as [, , $text, $own]) {
+                $matches[] = new TypedMatch($text, $own, $group >> 1);
+                if (count($matches) === $limit) {
+                    return $matches;
+                }
+            }
+        }
+        return $matches;
+    }
+
+    /**
+     * Comparing UTF-8 byte by byte gives code point order.
+     *
+     * @param array{int, int, string, string, ...} $a a number, characters on other planes, word, language
+     * @param array{int, int, string, string, ...} $b
+     */
+    private static function compareTies(array $a, array $b): int
+    {
+        return $a[0] <=> $b[0] ?: $a[1] <=> $b[1] ?: strcmp($a[2], $b[2]) ?: strcmp($a[3], $b[3]);
     }
 
     /**

@@ -1,5 +1,6 @@
 package strokepack.sfi;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -26,6 +27,8 @@ public final class WordIndex {
     private final int[] ends;
     private final String[] languages;
     private final Blocks blocks;
+    /** Null until the first search that needs it. */
+    private volatile LetterTree tree;
 
     private WordIndex(Builder b) {
         letters = b.known.keySet().toArray(new Letter[0]);
@@ -138,7 +141,12 @@ public final class WordIndex {
     static final class Builder {
         private final PlaneTable table = PlaneTable.shared();
         private final Map<Letter, Character> known = new HashMap<>();
-        private final Set<String> seen = new HashSet<>();
+        private final Repeats seen = new Repeats();
+        /** The last character met in each of 256 groups, looked up only once. */
+        private final int[] recent = new int[256];
+        private final PlaneTable.CharInfo[] infos = new PlaneTable.CharInfo[256];
+        private final Letter[] recentLetters = new Letter[256];
+        private final char[] recentPositions = new char[256];
         private char[] positions = new char[1024];
         private int used;
         private int[] ends = new int[128];
@@ -150,10 +158,11 @@ public final class WordIndex {
             if (!table.hasLanguage(language)) {
                 throw SfiException.badContents("unknown language");
             }
-            String[] planes = table.planes(word, language);
-            if (planes.length == 0) {
-                throw SfiException.badContents("unsupported character");
+            PlaneTable.CharInfo[] found = new PlaneTable.CharInfo[word.length];
+            for (int i = 0; i < word.length; i++) {
+                found[i] = info(word[i]);
             }
+            String[] planes = PlaneTable.planes(found, language);
             // At most 5,000,000 words of 24 characters: below 2^27.
             if (used + word.length > positions.length) {
                 positions = Arrays.copyOf(positions, positions.length * 2);
@@ -164,9 +173,9 @@ public final class WordIndex {
             }
             int start = used;
             for (int i = 0; i < word.length; i++) {
-                positions[used++] = position(new Letter(planes[i], word[i]));
+                positions[used++] = position(planes[i], word[i]);
             }
-            if (!seen.add(new String(positions, start, word.length))) {
+            if (!seen.add(words, positions, start, used, ends)) {
                 used = start;
                 return false;
             }
@@ -186,6 +195,30 @@ public final class WordIndex {
                 }
             }
             return known.size() + all.size() <= MAX_LETTERS;
+        }
+
+        private PlaneTable.CharInfo info(int codePoint) throws SfiException {
+            int group = codePoint & 255;
+            if (infos[group] == null || recent[group] != codePoint) {
+                PlaneTable.CharInfo info = table.info(codePoint);
+                if (info == null) {
+                    throw SfiException.badContents("unsupported character");
+                }
+                recent[group] = codePoint;
+                infos[group] = info;
+            }
+            return infos[group];
+        }
+
+        private char position(String plane, int codePoint) throws SfiException {
+            int group = codePoint & 255;
+            Letter last = recentLetters[group];
+            if (last == null || last.codePoint() != codePoint || !last.plane().equals(plane)) {
+                Letter letter = new Letter(plane, codePoint);
+                recentPositions[group] = position(letter);
+                recentLetters[group] = letter;
+            }
+            return recentPositions[group];
         }
 
         private char position(Letter letter) throws SfiException {
@@ -255,13 +288,7 @@ public final class WordIndex {
     record Counted(List<Match> matches, int scored) {}
 
     Counted searchCounted(String word, String language, int limit) throws SfiException {
-        if (limit < 1 || limit > MAX_RESULTS) {
-            throw SfiException.invalidArgument("limit must be 1-1000");
-        }
-        if (word == null) {
-            throw SfiException.invalidArgument("word must not be null");
-        }
-        int[] query = word.codePoints().toArray(); // a lone surrogate stays one, and is refused
+        int[] query = checked(word, limit);
         String[] planes = locate(query, language);
         int[][] rows = new int[query.length][letters.length];
         for (int k = 0; k < query.length; k++) {
@@ -298,6 +325,89 @@ public final class WordIndex {
         return new Counted(matches, scored);
     }
 
+    /** The query's characters. */
+    private static int[] checked(String word, int limit) throws SfiException {
+        if (limit < 1 || limit > MAX_RESULTS) {
+            throw SfiException.invalidArgument("limit must be 1-1000");
+        }
+        if (word == null) {
+            throw SfiException.invalidArgument("word must not be null");
+        }
+        return word.codePoints().toArray(); // a lone surrogate stays one, and is refused
+    }
+
+    /** A word with what ranks it before the ties of {@link #search}. */
+    private record Typed(int mistakes, boolean otherStart, int wrong, int word) {}
+
+    /**
+     * The {@code limit} (1-1000) words that {@code word} is most likely a typing
+     * of, best first: the fewest mistakes, then the same first letter, then the
+     * fewest wrong letters, then as {@link #search} orders words that score the
+     * same. Letters are compared without their language.
+     */
+    public List<TypedMatch> searchTyped(String word, String language, int limit) throws SfiException {
+        int[] query = checked(word, limit);
+        String[] planes = locate(query, language);
+        int[] masks = new int[letters.length]; // the query positions each letter has
+        for (int p = 0; p < letters.length; p++) {
+            for (int k = 0; k < query.length; k++) {
+                if (query[k] == letters[p].codePoint()) {
+                    masks[p] |= 1 << k;
+                }
+            }
+        }
+        LetterTree sorted = tree();
+        int wanted = Math.min(limit, ends.length);
+        // Words with no mistakes first, then up to one, and so on, until there
+        // are enough: every other word has more mistakes than all of these.
+        LetterTree.Found near = sorted.within(masks, query.length, 0);
+        for (int most = 1; most <= PlaneTable.MAX_WORD_LENGTH && near.size < wanted; most++) {
+            near = sorted.within(masks, query.length, most);
+        }
+
+        // The cheap rules first, to leave few words for the others.
+        int[] groups = new int[2 * PlaneTable.MAX_WORD_LENGTH + 2];
+        int[] group = new int[near.size];
+        for (int i = 0; i < near.size; i++) {
+            boolean otherStart = (masks[letter(near.words[i], 0)] & 1) == 0;
+            group[i] = 2 * near.mistakes[i] + (otherStart ? 1 : 0);
+            groups[group[i]]++;
+        }
+        int worst = 0;
+        for (int kept = groups[0]; kept < wanted; kept += groups[worst]) {
+            worst++;
+        }
+        List<Typed> found = new ArrayList<>();
+        for (int i = 0; i < near.size; i++) {
+            if (group[i] <= worst) {
+                int wrong = sorted.wrongLetters(masks, query.length, near.words[i]);
+                found.add(new Typed(near.mistakes[i], (group[i] & 1) == 1, wrong, near.words[i]));
+            }
+        }
+        found.sort(Comparator.comparingInt(Typed::mistakes)
+                .thenComparing(Typed::otherStart)
+                .thenComparingInt(Typed::wrong)
+                .thenComparing((a, b) -> compareTies(a.word(), b.word(), planes)));
+        return found.stream().limit(limit).map(t -> {
+            Entry e = entry(t.word());
+            return new TypedMatch(e.word(), e.language(), t.mistakes());
+        }).toList();
+    }
+
+    private LetterTree tree() {
+        LetterTree made = tree;
+        if (made == null) {
+            synchronized (this) {
+                made = tree;
+                if (made == null) {
+                    made = new LetterTree(positions, ends);
+                    tree = made;
+                }
+            }
+        }
+        return made;
+    }
+
     private Score score(int i, int[][] rows) {
         int start = start(i);
         int length = ends[i] - start;
@@ -314,13 +424,16 @@ public final class WordIndex {
      */
     private int compare(Candidate a, Candidate b, String[] planes) {
         int d = a.score().bestFirst(b.score());
+        return d != 0 ? d : compareTies(a.word(), b.word(), planes);
+    }
+
+    /** The query's own planes first, then by code point, then by language. */
+    private int compareTies(int a, int b, String[] planes) {
+        int d = Integer.compare(offPlane(a, planes), offPlane(b, planes));
         if (d == 0) {
-            d = Integer.compare(offPlane(a.word(), planes), offPlane(b.word(), planes));
+            d = compareText(a, b);
         }
-        if (d == 0) {
-            d = compareText(a.word(), b.word());
-        }
-        return d != 0 ? d : languages[a.word()].compareTo(languages[b.word()]);
+        return d != 0 ? d : languages[a].compareTo(languages[b]);
     }
 
     /** Lined-up characters on another plane than the query's. */

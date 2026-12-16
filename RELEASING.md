@@ -16,13 +16,41 @@ A regular release can be skipped when nothing has changed.
 
 1. Check that CI on `main` is green.
 2. Move the entries under **Unreleased** in `CHANGELOG.md` to a new version heading.
-3. Bump the version in `tools/strokepack/Cargo.toml` and run `cargo build` so `Cargo.lock` follows.
+3. Bump the version in `tools/strokepack/Cargo.toml`, and in `tools/sfi-v3` in the Rust, Python, TypeScript and Java packages. Run `cargo build` so each `Cargo.lock` follows. `tests/packages.test.ts` fails if one is missed.
 4. Write the release notes in `docs/releases/X.Y.Z.md`, with the verification numbers from `tools/report` run on Windows and Linux on the tree you will tag.
 5. Commit, merge to `main`, and check that CI on the merge commit is green. Everything the release should contain, including README changes, must be merged before the next step.
 6. Create a signed tag on that commit, as described in [Signing the tag](#signing-the-tag).
 7. Push the tag and check that GitHub shows it as **Verified**. Only then publish a GitHub release from it, with the release notes as its text. Links in the notes must be full URLs that point to the tag, because relative links do not work on a release page.
 
+8. Publish the packages, as described in [Packages](#packages), and install each one once from its registry.
+
 Never move or replace a tag that has been pushed. If something is wrong, release a new version.
+
+## Packages
+
+| Registry | Package | Folder |
+| --- | --- | --- |
+| crates.io | `strokepack` | `tools/strokepack` |
+| crates.io | `strokepack-sfi` | `tools/sfi-v3/rust` |
+| PyPI | `strokepack-sfi` | `tools/sfi-v3/python` |
+| npm | `strokepack-sfi` | `tools/sfi-v3/typescript` |
+
+`bun run tools/packages/check.ts <folder>` makes all of them, installs each in an empty folder, checks them against each other and leaves the finished files in `<folder>`. It uploads nothing.
+
+Publishing a GitHub release starts `.github/workflows/publish.yml`. It checks the tag's signature, makes and tests the packages, and uploads the versions that a registry does not have yet. No token is stored: each registry is told to trust that workflow (trusted publishing). Each upload waits for approval in its GitHub environment: `crates-io`, `pypi` or `npm`.
+
+crates.io and npm accept trusted publishing only for a package that already exists, so the **first** version of each is uploaded by hand, from a clean checkout of the signed tag, before the GitHub release is published:
+
+```bash
+(cd tools/strokepack && cargo publish --locked)
+(cd tools/sfi-v3/rust && cargo publish --locked)
+npm publish ./packages/strokepack-sfi-X.Y.Z.tgz --access public
+```
+
+Then add the trusted publisher in each package's settings: repository `steleios-tech/strokepack`, workflow `publish.yml`, and the environment above. PyPI accepts this before the first version, as a pending publisher. npm drops a new trusted publisher that is not used within 2 days, so add that one just before the next release.
+
+- Turn on two-factor login for every registry account. Delete any token used for a first upload. Tokens never go into the repository, chat or email.
+- A published version is permanent. It can be yanked or deprecated, but its number cannot be used again.
 
 ## Signing the tag
 

@@ -87,8 +87,7 @@ var testNonce = bytes.Repeat([]byte{7}, nonceBytes)
 func (s stream) packed(suite Suite) []byte {
 	trits := slices.Clone(s)
 	c := must(newIndexCipher(testKey, suite))
-	add := func(t, k uint8) uint8 { return (t + k) % 3 }
-	if err := c.combine(trits, testNonce, add); err != nil {
+	if err := c.combine(trits, testNonce, false); err != nil {
 		panic(err)
 	}
 	var out []byte

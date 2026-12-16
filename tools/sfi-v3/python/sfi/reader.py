@@ -81,10 +81,6 @@ class _TritReader:
             raise SfiError("index file: stroke stream ends early")
         return int(self._digits[start : self.at], 3) if width else 0
 
-    @property
-    def finished(self) -> bool:
-        return self.at == len(self._digits)
-
 
 def width_for(count: int) -> int:
     """The fewest strokes that can number `count` things."""
@@ -136,19 +132,40 @@ def _read_stream(plain: bytes, words: int) -> list[tuple[str, str]]:
     alphabet = _read_alphabet(source)
     language_width = width_for(len(languages))
     width = width_for(len(alphabet))
+    # Every good field by its strokes: a lookup is faster than a number.
+    characters = {_digits(i, width): c for i, c in enumerate(alphabet)}
+    heads = {
+        _digits(i, language_width) + _digits(length - 1, 3): (language, length)
+        for i, language in enumerate(languages)
+        for length in range(1, MAX_WORD_LENGTH + 1)
+    }
+    head_width = language_width + 3
+    at = source.at
     entries = []
     for _ in range(words):
-        number = source.read(language_width)
-        if number >= len(languages):
-            raise _bad("bad language number")
-        length = source.read(3) + 1
-        if length > MAX_WORD_LENGTH:
+        start = at + head_width
+        head = heads.get(plain[at:start])
+        if head is None:
+            source.at = at
+            if source.read(language_width) >= len(languages):
+                raise _bad("bad language number")
+            source.read(3)
             raise _bad("word is too long")
+        language, length = head
+        at = start + length * width
+        if at > len(plain):
+            raise _bad("stroke stream ends early")
+        places = range(start, at, width) if width else [start] * length
         try:
-            word = "".join([alphabet[source.read(width)] for _ in range(length)])
-        except IndexError:
+            word = "".join([characters[plain[p : p + width]] for p in places])
+        except KeyError:
             raise _bad("bad character number") from None
-        entries.append((word, languages[number]))
-    if not source.finished:
+        entries.append((word, language))
+    if at != len(plain):
         raise _bad("strokes left over")
     return entries
+
+
+def _digits(value: int, width: int) -> bytes:
+    """`value` as `width` strokes."""
+    return bytes(ord("0") + value // 3**i % 3 for i in reversed(range(width)))

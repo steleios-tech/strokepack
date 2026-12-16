@@ -4,7 +4,7 @@ The core claims of the project are machine-checked in Lean 4 with Mathlib. The p
 
 ## What is proved
 
-The library is `Formal`, built from twenty-six files in `formal/Formal/`. `formal/Formal.lean` imports them all.
+The library is `Formal`, built from twenty-seven files in `formal/Formal/`. `formal/Formal.lean` imports them all.
 
 | File | What it proves |
 | --- | --- |
@@ -33,6 +33,7 @@ The library is `Formal`, built from twenty-six files in `formal/Formal/`. `forma
 | `Alignment.lean` | Why the word index lines the planes up: the same letters score 1 in every language, and only the same letters do; the integer ranking is exact. |
 | `SealedIndex.lean` | The stroke arithmetic of the encrypted word index file. AES, HKDF and HMAC are assumed, not proved. |
 | `DonutBlocks.lean` | Skipping a block of the word index never changes the results. |
+| `Mistakes.lean` | The search for mistyped words: the fast mistake counter gives the textbook count, and skipping words that start with too many mistakes never loses a result. The third ranking rule, fewest wrong letters, is tested, not proved. |
 | `Audit.lean` | No theorems: the build fails if a listed word index theorem rests on more than Lean's standard axioms. |
 
 Two more files sit outside the `Formal` library:

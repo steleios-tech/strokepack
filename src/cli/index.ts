@@ -1,51 +1,50 @@
-import languages from "../../config/languages.json";
 import { ValidationError } from "../domain/validation.ts";
 import {
 	cipherFromEnv,
 	readIndexFile,
+	readLimited,
 	writeIndexFile,
 } from "../infra/indexStore.ts";
 import { Logger } from "../infra/logger.ts";
-import { DonutCoordinates } from "../services/donut/DonutCoordinates.ts";
 import {
 	type DonutEntry,
 	DonutWordIndex,
 } from "../services/donut/DonutWordIndex.ts";
 import { SHA384, SHA512, type Suite } from "../services/donut/IndexCipher.ts";
 import { SealedIndex } from "../services/donut/SealedIndex.ts";
-import { LanguageSphereService } from "../services/LanguageSphereService.ts";
+import { TableCoordinates } from "../services/donut/TableCoordinates.ts";
 import { MAX_WORD_LENGTH } from "../services/WordEmbeddingService.ts";
 
+/** The npm package runs this file as `sfi`; here it is `bun run index`. */
+const NAME =
+	process.env.npm_lifecycle_event === "index" ? "bun run index" : "sfi";
+
 const USAGE = `usage (INDEX_KEY_FILE names the key file):
-  bun run index build <out.sfi> <words.txt> [language] [--sha512]
+  ${NAME} build <out.sfi> <words.txt> [language] [--sha512]
                                          one word per line, or word<TAB>language
-  bun run index search <in.sfi> <word> [language] [limit]
-  bun run index info <in.sfi>                            needs no key`;
+  ${NAME} search <in.sfi> <word> [language] [limit]
+  ${NAME} typed <in.sfi> <word> [language] [limit]
+                                         finds mistyped words
+  ${NAME} info <in.sfi>                            needs no key`;
 
 /** The same limit as the libraries in tools/sfi-v3/. */
 const MAX_WORD_LIST_BYTES = 512 * 1024 * 1024;
 
 const logger = new Logger("cli.index");
 
-const coordinates = () =>
-	new DonutCoordinates(new LanguageSphereService().build(languages));
+const coordinates = new TableCoordinates();
 
 async function readWords(
 	path: string,
 	language: string,
 ): Promise<DonutEntry[]> {
-	const file = Bun.file(path);
-	if (!(await file.exists())) throw new ValidationError("word list not found");
-	if (file.size > MAX_WORD_LIST_BYTES) {
-		throw new ValidationError("word list is too large");
-	}
+	const bytes = await readLimited(path, MAX_WORD_LIST_BYTES, "word list");
 	let text: string;
 	try {
-		text = new TextDecoder("utf-8", { fatal: true }).decode(await file.bytes());
+		text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 	} catch {
 		throw new ValidationError("word list is not valid UTF-8");
 	}
-	const at = coordinates();
 	const entries: DonutEntry[] = [];
 	let tooLong = 0;
 	text.split(/\r?\n/).forEach((line, i) => {
@@ -57,7 +56,7 @@ async function readWords(
 		}
 		try {
 			if (rest.length > 0) throw new ValidationError("too many tabs");
-			at.wordAddresses(word, own);
+			coordinates.wordAddresses(word, own);
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
 			throw new ValidationError(`word list line ${i + 1}: ${reason}`);
@@ -80,9 +79,9 @@ async function build(
 	suite: Suite,
 ) {
 	// The key first: a wrong setup should fail before the slow work.
-	const sealed = new SealedIndex(await cipherFromEnv(), coordinates());
+	const sealed = new SealedIndex(await cipherFromEnv(), coordinates);
 	const index = DonutWordIndex.build(
-		coordinates(),
+		coordinates,
 		await readWords(list, language),
 	).hilbertOrdered();
 	const bytes = sealed.seal(index, suite);
@@ -96,16 +95,24 @@ async function build(
 }
 
 async function search(
+	mode: "search" | "typed",
 	path: string,
 	word: string,
 	language = "en",
 	limit = "10",
 ) {
-	const sealed = new SealedIndex(await cipherFromEnv(), coordinates());
+	const sealed = new SealedIndex(await cipherFromEnv(), coordinates);
 	const index = sealed.open(await readIndexFile(path));
-	for (const m of index.search({ word, language }, Number(limit))) {
-		process.stdout.write(`${m.cosine.toFixed(4)}\t${m.word}\t${m.language}\n`);
-	}
+	const query = { word, language };
+	const rows =
+		mode === "typed"
+			? index
+					.searchTyped(query, Number(limit))
+					.map((m) => [m.mistakes, m.word, m.language])
+			: index
+					.search(query, Number(limit))
+					.map((m) => [m.cosine.toFixed(4), m.word, m.language]);
+	for (const row of rows) process.stdout.write(`${row.join("\t")}\n`);
 }
 
 async function info(path: string) {
@@ -120,8 +127,12 @@ const [a = "", b = "", c, d] = args;
 try {
 	if (mode === "build" && (args.length === 2 || args.length === 3)) {
 		await build(a, b, c ?? "en", strong ? SHA512 : SHA384);
-	} else if (mode === "search" && args.length >= 2 && args.length <= 4) {
-		await search(a, b, c, d);
+	} else if (
+		(mode === "search" || mode === "typed") &&
+		args.length >= 2 &&
+		args.length <= 4
+	) {
+		await search(mode, a, b, c, d);
 	} else if (mode === "info" && args.length === 1) {
 		await info(a);
 	} else {

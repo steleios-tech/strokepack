@@ -11,7 +11,10 @@ file, err := sfi.Seal(index, key, sfi.SHA384)
 
 index, err = sfi.Open(file, key)
 hits, err := index.Search("chat", "fr", 10)
+typed, err := index.SearchTyped("chta", "fr", 10) // finds mistyped words
 ```
+
+`Search` compares strokes at the same position. `SearchTyped` is for words that people type: it puts the fewest mistakes first, where a mistake is a missing, extra or wrong letter, or two neighbours swapped. Its first call on an index also builds a letter tree.
 
 From the command line, in this folder:
 
@@ -20,6 +23,7 @@ go build ./cmd/sfi                              # makes sfi, or sfi.exe on Windo
 export INDEX_KEY_FILE=index.key
 ./sfi build words.sfi words.txt en
 ./sfi search words.sfi chat fr 10
+./sfi typed words.sfi chta fr 10                # finds mistyped words
 ./sfi info words.sfi                            # needs no key
 ```
 

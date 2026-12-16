@@ -1,8 +1,9 @@
 """python -m sfi build <out.sfi> <words.txt> [language] [--sha512]
 python -m sfi search <in.sfi> <word> [language] [limit]
+python -m sfi typed <in.sfi> <word> [language] [limit]
 python -m sfi info <in.sfi>
 
-INDEX_KEY_FILE names the key file. `info` needs no key.
+`typed` finds mistyped words. INDEX_KEY_FILE names the key file. `info` needs no key.
 A word list has one word per line, or word<TAB>language."""
 
 from __future__ import annotations
@@ -77,11 +78,15 @@ def _build(path: str, words: str, language: str = "en", *, suite: Suite) -> None
     _print_info(data)
 
 
-def _search(path: str, word: str, language: str = "en", limit: str = "10") -> None:
+def _search(mode: str, path: str, word: str, language: str = "en", limit: str = "10") -> None:
     if not (limit.isascii() and limit.isdigit() and len(limit) <= 4):
         raise SfiError("limit must be an integer in 1-1000")
     key = _read_key()
     index = open_index(_read(path, MAX_FILE_BYTES), key)
+    if mode == "typed":
+        for t in index.search_typed(word, language, int(limit)):
+            print(f"{t.mistakes}\t{t.word}\t{t.language}")
+        return
     for m in index.search(word, language, int(limit)):
         print(f"{m.cosine:.4f}\t{m.word}\t{m.language}")
 
@@ -105,8 +110,8 @@ def main(args: list[str]) -> int:
         match args:
             case ["build", path, words, *rest] if len(rest) <= 1:
                 _build(path, words, *rest, suite=suite)
-            case ["search", path, word, *rest] if len(rest) <= 2:
-                _search(path, word, *rest)
+            case ["search" | "typed" as mode, path, word, *rest] if len(rest) <= 2:
+                _search(mode, path, word, *rest)
             case ["info", path]:
                 _info(path)
             case _:
@@ -118,5 +123,10 @@ def main(args: list[str]) -> int:
     return 0
 
 
+def command() -> int:
+    """The installed `sfi` command."""
+    return main(sys.argv[1:])
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(command())

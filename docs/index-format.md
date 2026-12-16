@@ -70,6 +70,8 @@ Results come in this order, best first:
 
 Two different words never tie on all four. `tests/search-vectors.json` has worked examples.
 
+The search for mistyped words has [its own order](word-index.md#how-typed-ranks-words), with worked examples in `tests/typed-vectors.json`.
+
 ## Keys and encryption
 
 | Suite          | Name                 | Hash in HKDF and HMAC | tagBytes |

@@ -1,10 +1,22 @@
 [project]
-name = "sfi"
-version = "0.1.1"
-description = "Builds, opens and searches Sealed Flat Index (SFI v3) files"
-license = { text = "Apache-2.0" }
+name = "strokepack-sfi"
+version = "0.1.2"
+description = "Private word search that works offline and forgives spelling mistakes. Builds, opens and searches encrypted word indexes (SFI v3)"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["search", "offline", "spelling", "encrypted", "index"]
 requires-python = ">=3.11"
-dependencies = ["cryptography==50.0.0"]
+# A range, so that programs using this library can take security fixes.
+# requirements.txt pins the version we test with.
+dependencies = ["cryptography>=50.0.0,<52"]
+
+[project.urls]
+Homepage = "https://github.com/steleios-tech/strokepack"
+Documentation = "https://github.com/steleios-tech/strokepack/blob/main/docs/word-index.md"
+
+[project.scripts]
+sfi = "sfi.__main__:command"
 
 [build-system]
 requires = ["setuptools>=77"]

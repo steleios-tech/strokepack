@@ -1,4 +1,4 @@
-import { open, rename, rm } from "node:fs/promises";
+import { open, readFile, rename, rm, stat } from "node:fs/promises";
 import { ValidationError } from "../domain/validation.ts";
 import {
 	IndexCipher,
@@ -10,15 +10,16 @@ import { MAX_FILE_BYTES } from "../services/donut/SealedIndex.ts";
 /** Names the key file. The key itself is never taken from the command line. */
 export const KEY_VARIABLE = "INDEX_KEY_FILE";
 
-async function readLimited(
+/** Reads a regular file, checking its size before its contents. */
+export async function readLimited(
 	path: string,
 	limit: number,
 	what: string,
 ): Promise<Uint8Array> {
-	const file = Bun.file(path);
-	if (!(await file.exists())) throw new ValidationError(`${what} not found`);
-	if (file.size > limit) throw new ValidationError(`${what} is too large`);
-	return file.bytes();
+	const found = await stat(path).catch(() => undefined);
+	if (!found?.isFile()) throw new ValidationError(`${what} not found`);
+	if (found.size > limit) throw new ValidationError(`${what} is too large`);
+	return readFile(path);
 }
 
 export async function cipherFromEnv(

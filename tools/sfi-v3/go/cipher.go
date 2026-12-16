@@ -114,16 +114,16 @@ func (c *indexCipher) verify(data, tag []byte) bool {
 // encrypt adds the secret strokes mod 3, in place. A nonce must never be used
 // twice with one key.
 func (c *indexCipher) encrypt(trits []uint8, nonce []byte) error {
-	return c.combine(trits, nonce, func(t, k uint8) uint8 { return (t + k) % 3 })
+	return c.combine(trits, nonce, false)
 }
 
 // decrypt subtracts the secret strokes mod 3, in place. Call it only after
 // verify has succeeded.
 func (c *indexCipher) decrypt(trits []uint8, nonce []byte) error {
-	return c.combine(trits, nonce, func(t, k uint8) uint8 { return (t + 3 - k) % 3 })
+	return c.combine(trits, nonce, true)
 }
 
-func (c *indexCipher) combine(trits []uint8, nonce []byte, op func(t, k uint8) uint8) error {
+func (c *indexCipher) combine(trits []uint8, nonce []byte, subtract bool) error {
 	if len(nonce) != nonceBytes {
 		return fmt.Errorf("%w: nonce must be %d bytes", ErrArgument, nonceBytes)
 	}
@@ -142,7 +142,10 @@ func (c *indexCipher) combine(trits []uint8, nonce []byte, op func(t, k uint8) u
 				if at == len(trits) {
 					return nil
 				}
-				trits[at] = op(trits[at], k)
+				if subtract {
+					k = 3 - k
+				}
+				trits[at] = (trits[at] + k) % 3
 				at++
 			}
 		}

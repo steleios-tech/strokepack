@@ -22,13 +22,18 @@ type block struct {
 func (x *Index) makeBlocks() {
 	x.blocks = make([]block, 0, (x.Len()+blockSize-1)/blockSize)
 	list := make([]uint16, 0, blockSize)
+	// Which list each letter was last put in, so that it goes in once.
+	listed := make([]uint32, len(x.letters))
+	number := uint32(0) // at most 24 lists for each of 19,532 blocks
 	for first := 0; first < x.Len(); first += blockSize {
 		b := block{first: first, end: min(first+blockSize, x.Len())}
 		for k := range MaxWordLength {
 			list = list[:0]
+			number++
 			for i := b.first; i < b.end; i++ {
 				w := x.word(i)
-				if k < len(w) {
+				if k < len(w) && listed[w[k]] != number {
+					listed[w[k]] = number
 					list = append(list, w[k])
 				}
 				if k == 0 {
@@ -36,7 +41,7 @@ func (x *Index) makeBlocks() {
 				}
 			}
 			slices.Sort(list)
-			b.members = append(b.members, slices.Compact(list)...)
+			b.members = append(b.members, list...)
 			b.ends[k] = uint16(len(b.members)) // #nosec G115 -- at most 6,144
 		}
 		b.members = slices.Clip(b.members)

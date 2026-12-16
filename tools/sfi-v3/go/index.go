@@ -2,10 +2,10 @@ package sfi
 
 import (
 	"cmp"
-	"fmt"
 	"iter"
 	"slices"
 	"strings"
+	"sync"
 )
 
 const (
@@ -40,12 +40,8 @@ type Index struct {
 	ends      []uint32 // of each word in positions; it starts where the last ended
 	languages []string
 	blocks    []block
-}
-
-// wordKey is a word's positions, padded, and its length.
-type wordKey struct {
-	positions [MaxWordLength]uint16
-	length    int
+	treeOnce  sync.Once
+	tree      []branch // made by the first search that needs it
 }
 
 var (
@@ -57,8 +53,9 @@ var (
 type builder struct {
 	index  Index
 	known  map[letter]uint16
-	seen   map[wordKey]struct{}
-	planes []string // reused
+	recent memo[letter, uint16]
+	infos  memo[rune, charInfo]
+	seen   *repeats
 }
 
 func newBuilder(capacity int) *builder {
@@ -68,40 +65,63 @@ func newBuilder(capacity int) *builder {
 			languages: make([]string, 0, capacity),
 		},
 		known: map[letter]uint16{},
-		seen:  make(map[wordKey]struct{}, capacity),
+		seen:  newRepeats(capacity),
 	}
 }
 
 // add takes a word of 1 to MaxWordLength characters.
 func (b *builder) add(word []rune, language string) error {
-	planes, err := bundledPlanes().planes(b.planes[:0], word, language)
-	if err != nil {
-		return badContents(err.Error())
+	table := bundledPlanes()
+	if !slices.Contains(table.languages, language) {
+		return badContents(errUnknownLanguage.Error())
 	}
-	b.planes = planes
-	key := wordKey{length: len(word)}
-	for i, r := range word {
-		l := letter{planes[i], r}
-		at, ok := b.known[l]
+	var space [MaxWordLength]charInfo
+	infos := space[:0]
+	for _, r := range word {
+		info, ok := b.infos.get(r, r)
 		if !ok {
-			if len(b.index.letters) == maxLetters {
-				return errLetters
+			if info, ok = table.info(r); !ok {
+				return badContents(errCharacter.Error())
 			}
-			at = uint16(len(b.index.letters)) // #nosec G115 -- below maxLetters
-			b.known[l] = at
-			b.index.letters = append(b.index.letters, l)
+			b.infos.put(r, r, info)
 		}
-		key.positions[i] = at
+		infos = append(infos, info)
 	}
-	if _, repeated := b.seen[key]; repeated {
+	context := newWordContext(language, infos)
+	x := &b.index
+	start := len(x.positions)
+	for i, r := range word {
+		at, err := b.position(letter{context.plane(infos[i]), r})
+		if err != nil {
+			return err
+		}
+		x.positions = append(x.positions, at)
+	}
+	// At most 5,000,000 words of 24 characters: far below 2^32.
+	x.ends = append(x.ends, uint32(len(x.positions))) // #nosec G115
+	if !b.seen.insert(x, x.Len()-1) {
+		x.positions, x.ends = x.positions[:start], x.ends[:x.Len()-1]
 		return errRepeats
 	}
-	b.seen[key] = struct{}{}
-	b.index.positions = append(b.index.positions, key.positions[:len(word)]...)
-	// At most 5,000,000 words of 24 characters: far below 2^32.
-	b.index.ends = append(b.index.ends, uint32(len(b.index.positions))) // #nosec G115
-	b.index.languages = append(b.index.languages, language)
+	x.languages = append(x.languages, language)
 	return nil
+}
+
+func (b *builder) position(l letter) (uint16, error) {
+	if at, ok := b.recent.get(l.character, l); ok {
+		return at, nil
+	}
+	at, ok := b.known[l]
+	if !ok {
+		if len(b.index.letters) == maxLetters {
+			return 0, errLetters
+		}
+		at = uint16(len(b.index.letters)) // #nosec G115 -- below maxLetters
+		b.known[l] = at
+		b.index.letters = append(b.index.letters, l)
+	}
+	b.recent.put(l.character, l, at)
+	return at, nil
 }
 
 // Len is the number of words.
@@ -148,16 +168,9 @@ func (x *Index) Search(word, language string, limit int) ([]Match, error) {
 
 // searchCounted is Search, and how many words it had to score.
 func (x *Index) searchCounted(word, language string, limit int) ([]Match, int, error) {
-	if limit < 1 || limit > MaxResults {
-		return nil, 0, fmt.Errorf("%w: limit must be 1-%d", ErrArgument, MaxResults)
-	}
-	planes, err := WordPlanes(word, language)
+	query, err := checkedQuery(word, language, limit)
 	if err != nil {
 		return nil, 0, err
-	}
-	query := make([]letter, 0, len(planes))
-	for i, r := range []rune(word) {
-		query = append(query, letter{planes[i], r})
 	}
 	rows := make([][]score, len(query))
 	for k, q := range query {
@@ -218,13 +231,19 @@ func (x *Index) compare(a, b candidate, query []letter) int {
 	if d := a.bestFirst(b.score); d != 0 {
 		return d
 	}
-	v, w := x.word(a.word), x.word(b.word)
+	return x.compareTies(a.word, b.word, query)
+}
+
+// compareTies puts the query's own planes first, then goes by code point, then
+// by language.
+func (x *Index) compareTies(a, b int, query []letter) int {
+	v, w := x.word(a), x.word(b)
 	return cmp.Or(
 		cmp.Compare(x.offPlane(v, query), x.offPlane(w, query)),
 		slices.CompareFunc(v, w, func(p, q uint16) int {
 			return cmp.Compare(x.letters[p].character, x.letters[q].character)
 		}),
-		strings.Compare(x.languages[a.word], x.languages[b.word]),
+		strings.Compare(x.languages[a], x.languages[b]),
 	)
 }
 

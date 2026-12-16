@@ -25,3 +25,6 @@ import Formal
 #print axioms StrokepackV2.Alignment.compare_exact
 #print axioms StrokepackV2.SealedIndex.decrypt_encrypt
 #print axioms StrokepackV2.DonutBlocks.skip_exact
+#print axioms StrokepackV2.Mistakes.counter_exact
+#print axioms StrokepackV2.Mistakes.drop_exact
+#print axioms StrokepackV2.Mistakes.stop_exact
