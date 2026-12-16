@@ -49,6 +49,12 @@ describe("index command", () => {
 			"1.0000\tchat\ten",
 			"0.9808\tchar\ten",
 		]);
+		const typed = await run(["typed", file, "chta", "fr", "3"]);
+		expect(typed).toEqual({
+			out: "1\tchat\tfr\n1\tchat\ten\n2\tchar\ten\n",
+			err: "",
+			code: 0,
+		});
 	});
 
 	test("a failed build keeps the old file and leaves nothing behind", async () => {
@@ -92,6 +98,8 @@ describe("index command", () => {
 	test.each([
 		[[], 2],
 		[["search", "x.sfi"], 2],
+		[["typed", "x.sfi"], 2],
+		[["typed", "x.sfi", "a", "en", "1", "more"], 2],
 		[["build", "x.sfi"], 2],
 		[["info", "absent.sfi"], 1],
 		[["info", "words.txt"], 1],
@@ -104,6 +112,7 @@ describe("index command", () => {
 		await run(["build", file, at("words.txt")]);
 		for (const limit of ["0", "x", "1001", "1.5"]) {
 			expect((await run(["search", file, "a", "en", limit])).code).toBe(1);
+			expect((await run(["typed", file, "a", "en", limit])).code).toBe(1);
 		}
 		await Bun.write(at("latin1.txt"), Uint8Array.from([0x63, 0xe9]));
 		await Bun.write(at("tabs.txt"), "a\ten\tx\n");

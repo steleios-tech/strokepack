@@ -23,4 +23,5 @@ import Formal.DonutSearch
 import Formal.Alignment
 import Formal.SealedIndex
 import Formal.DonutBlocks
+import Formal.Mistakes
 import Formal.Audit

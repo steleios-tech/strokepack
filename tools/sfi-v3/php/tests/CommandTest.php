@@ -52,6 +52,8 @@ final class CommandTest extends TestCase
                 self::assertStringStartsWith("{\"suite\":\"$c[0]\",\"words\":5,", $out);
                 $found = $run($key, 'search', $file, 'chat', 'fr', '3')[1];
                 self::assertSame("1.0000\tchat\tfr\n1.0000\tchat\ten\n0.9808\tchar\ten\n", $found);
+                $found = $run($key, 'typed', $file, 'chta', 'fr', '3');
+                self::assertSame([0, "1\tchat\tfr\n1\tchat\ten\n2\tchar\ten\n", ''], $found);
             }
             $long = $save('long.txt', str_repeat('a', 24) . "\n" . str_repeat('a', 25) . "\n");
             [$code, $out, $err] = $run($key, 'build', "$dir/long.sfi", $long);
@@ -115,6 +117,12 @@ final class CommandTest extends TestCase
             [[], $key, 2, 'usage'],
             [['info'], $key, 2, 'usage'],
             [['search', $file, 'a', 'en', '1', 'more'], $key, 2, 'usage'],
+            [['typed', $file, 'chat'], $key, 0, "0\tchat\ten\n"],
+            [['typed', $file, 'a'], null, 1, 'INDEX_KEY_FILE'],
+            [['typed', $file, 'a', 'en', '0'], $key, 1, 'limit'],
+            [['typed', $file, 'a b'], $key, 1, 'unsupported character'],
+            [['typed', $file], $key, 2, 'usage'],
+            [['typed', $file, 'a', 'en', '1', 'more'], $key, 2, 'usage'],
         ];
         foreach ($cases as [$args, $keyPath, $code, $want]) {
             $out = fopen('php://memory', 'w+');

@@ -443,6 +443,8 @@ def test_build_command(tmp_path):
         assert (built["suite"], built["words"]) == (suite.name, 5)
         found = run("search", file, "chat", "fr", 3, key=key).stdout
         assert found == "1.0000\tchat\tfr\n1.0000\tchat\ten\n0.9808\tchar\ten\n"
+        found = run("typed", file, "chta", "fr", 3, key=key).stdout
+        assert found == "1\tchat\tfr\n1\tchat\ten\n2\tchar\ten\n"
 
     long = tmp_path / "long.txt"
     long.write_text(f"{'a' * 24}\n{'a' * 25}\n")
@@ -498,9 +500,124 @@ def test_command_line(tmp_path):
         (("info", key), None, 1, "not a sealed index"),
         ((), None, 2, "INDEX_KEY_FILE"),
         (("search", file, "a", "en", "1", "more"), key, 2, "python -m sfi"),
+        (("typed", file, "a"), None, 1, "INDEX_KEY_FILE"),
+        (("typed", file), key, 2, "python -m sfi"),
+        (("typed", file, "a", "en", "1", "more"), key, 2, "python -m sfi"),
     ]:
         done = run(*args, key=env)
         assert done.returncode == code, done.stderr
         assert message in done.stderr
         assert "Traceback" not in done.stderr
         assert HEX[1:] not in done.stderr
+
+
+# Mistyped words
+
+TYPED = json.loads((TESTS / "typed-vectors.json").read_text("utf-8"))
+
+
+def english(*words):
+    return sfi.WordIndex.build((w, "en") for w in words)
+
+
+def typed(index, word):
+    return [(m.word, m.mistakes) for m in index.search_typed(word, "en")]
+
+
+def test_typed_vectors():
+    # The second index has the same words in the order this library stores them.
+    opened = sfi.open_index(bytes.fromhex(TYPED["hex"]), bytes.fromhex(TYPED["key"]))
+    indexes = [opened, sfi.WordIndex.build(TYPED["entries"])]
+    assert len(TYPED["queries"]) >= 60
+    for q in TYPED["queries"]:
+        want = [(*TYPED["entries"][i], mistakes) for i, mistakes in q["ranking"]]
+        assert len(want) == len(opened)
+        for limit in (1, 2, 7, 50, len(want), len(want) + 1):
+            for index in indexes:
+                found = index.search_typed(q["word"], q["language"], limit)
+                assert [(m.word, m.language, m.mistakes) for m in found] == want[:limit]
+
+
+def test_a_mistyped_word_is_nearer_than_another_word():
+    index = english("dog", "cats")
+    assert index.search("cat", "en", 1)[0].word == "dog"
+    assert typed(index, "cat") == [("cats", 1), ("dog", 3)]
+
+
+def test_mistakes_then_first_letter_then_wrong_letters():
+    index = english("bat", "cut", "cats", "cat", "cot", "coats", "at")
+    want = ["cat", "cats", "cot", "cut", "at", "bat", "coats"]
+    assert [word for word, _ in typed(index, "cat")] == want
+
+
+@pytest.mark.parametrize(
+    ("word", "query", "mistakes"),
+    [
+        ("cat", "Cat", 1),
+        ("café", "cafe", 1),
+        ("café", "café", 2),
+        ("а", "a", 1),  # the word is Cyrillic
+        ("👍🏽", "👍", 1),
+        ("ca", "ac", 1),
+        ("abc", "ca", 3),  # swapped letters are not changed again
+        ("null", "nul", 1),
+        ("None", "None", 0),
+        ("abcdefghijklmnopqrstuvwx", "漢", 24),
+        ("abcdefghijklmnopqrstuvwx", "bcdefghijklmnopqrstuvwxa", 2),
+        ("a", "abcdefghijklmnopqrstuvwx", 23),
+    ],
+)
+def test_typed_edges(word, query, mistakes):
+    assert typed(english(word), query) == [(word, mistakes)]
+
+
+@pytest.mark.parametrize("word", [None, 1, b"cat", "", "a b", "a\t", "ca\0t", "͸", "a" * 25])
+def test_bad_typed_words(word):
+    with pytest.raises(sfi.SfiError):
+        english("cat").search_typed(word, "en")
+
+
+@pytest.mark.parametrize("language", [None, "", "xx", "EN"])
+def test_bad_typed_languages(language):
+    with pytest.raises(sfi.SfiError):
+        english("cat").search_typed("cat", language)
+
+
+@pytest.mark.parametrize("limit", [None, True, 1.0, "1", -1, 0, 1001])
+def test_bad_typed_limits(limit):
+    with pytest.raises(sfi.SfiError, match="limit"):
+        english("cat").search_typed("cat", "en", limit)
+
+
+def textbook(query, word):
+    """Mistakes * 32 + wrong letters, from the full table."""
+    table = {}
+    for k in range(len(word) + 1):
+        for i in range(len(query) + 1):
+            if not k or not i:
+                table[k, i] = 32 * (k + i)
+                continue
+            wrong = 33 * (word[k - 1] != query[i - 1])
+            ways = [table[k - 1, i - 1] + wrong, table[k - 1, i] + 32, table[k, i - 1] + 32]
+            if k > 1 and i > 1 and (word[k - 1], word[k - 2]) == (query[i - 2], query[i - 1]):
+                ways.append(table[k - 2, i - 2] + 32)
+            table[k, i] = min(ways)
+    return table[len(word), len(query)]
+
+
+def test_typed_search_against_the_textbook():
+    # Few different letters make many ways to explain each word.
+    import random
+
+    rng = random.Random(1)
+
+    def make():
+        return "".join(rng.choices("abc", k=rng.randint(1, 24)))
+
+    index = english(*(make() for _ in range(120)))
+    for _ in range(40):
+        query = make()
+        costs = {e.word: textbook(query, e.word) for e in index}
+        order = sorted(costs, key=lambda w: (costs[w] // 32, w[0] != query[0], costs[w] % 32, w))
+        found = index.search_typed(query, "en", 1000)
+        assert [(m.word, m.mistakes) for m in found] == [(w, costs[w] // 32) for w in order]

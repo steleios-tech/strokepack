@@ -75,6 +75,9 @@ fn builds_describes_and_searches() {
         let want = "1.0000\tchat\tfr\n1.0000\tchat\ten\n0.9808\tchar\ten\n";
         let found = f.run("key", &["search", &file, "chat", "fr", "3"]);
         assert_eq!(found, (0, want.to_owned(), String::new()));
+        let want = "1\tchat\tfr\n1\tchat\ten\n2\tchar\ten\n";
+        let found = f.run("key", &["typed", &file, "chta", "fr", "3"]);
+        assert_eq!(found, (0, want.to_owned(), String::new()));
     }
 }
 
@@ -128,6 +131,7 @@ fn refusals() {
     f.fails("key", &["build", &file, &words, "xx"], "unknown language");
     for limit in ["0", "x", "1001", "1.5"] {
         f.fails("key", &["search", &file, "a", "en", limit], "limit");
+        f.fails("key", &["typed", &file, "a", "en", limit], "limit");
     }
     let no_key = Command::new(env!("CARGO_BIN_EXE_sfi"))
         .env_remove("INDEX_KEY_FILE")
@@ -142,6 +146,8 @@ fn refusals() {
         &["info"],
         &["build", "a.sfi"],
         &["search", "a", "b", "c", "1", "more"],
+        &["typed", "a"],
+        &["typed", "a", "b", "c", "1", "more"],
     ] {
         let (code, _, err) = f.run("key", args);
         assert_eq!(code, 2);

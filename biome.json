@@ -14,6 +14,7 @@
 			"!tools/sfi/php/vendor",
 			"!tools/sfi/php/.phpunit.cache",
 			"!tools/sfi-v3/php/vendor",
+			"!tools/sfi-v3/typescript/dist",
 			"!**/*.md"
 		]
 	},

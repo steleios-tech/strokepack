@@ -24,6 +24,8 @@ public final class Main {
               java -jar sfi.jar build <out.sfi> <words.txt> [language] [--sha512]
                                              one word per line, or word<TAB>language
               java -jar sfi.jar search <in.sfi> <word> [language] [limit]
+              java -jar sfi.jar typed <in.sfi> <word> [language] [limit]
+                                             finds mistyped words
               java -jar sfi.jar info <in.sfi>                  needs no key
             With - as the word, it is read from standard input as UTF-8.
             """;
@@ -61,8 +63,8 @@ public final class Main {
         try {
             if (mode.equals("build") && (names.length == 3 || names.length == 4)) {
                 build(names[1], names[2], names.length > 3 ? names[3] : "en", strong ? Suite.SHA512 : Suite.SHA384);
-            } else if (mode.equals("search") && args.length >= 3 && args.length <= 5) {
-                search(args[1], args[2], args.length > 3 ? args[3] : "en", args.length > 4 ? args[4] : "10");
+            } else if ((mode.equals("search") || mode.equals("typed")) && args.length >= 3 && args.length <= 5) {
+                search(mode.equals("typed"), args[1], args[2], args.length > 3 ? args[3] : "en", args.length > 4 ? args[4] : "10");
             } else if (mode.equals("info") && args.length == 2) {
                 info(args[1]);
             } else {
@@ -131,7 +133,7 @@ public final class Main {
         }
     }
 
-    private void search(String path, String word, String language, String limit)
+    private void search(boolean typed, String path, String word, String language, String limit)
             throws SfiException, IOException {
         if (!limit.matches("[0-9]{1,4}")) {
             throw SfiException.invalidArgument("limit must be 1-1000");
@@ -139,6 +141,12 @@ public final class Main {
         byte[] key = readKey();
         String query = word.equals("-") ? readWord() : checkArgument(word);
         WordIndex index = SealedIndex.open(read(path, SealedIndex.MAX_FILE_BYTES), key);
+        if (typed) {
+            for (TypedMatch m : index.searchTyped(query, language, Integer.parseInt(limit))) {
+                printLine("%d\t%s\t%s", m.mistakes(), m.word(), m.language());
+            }
+            return;
+        }
         for (Match m : index.search(query, language, Integer.parseInt(limit))) {
             printLine("%.4f\t%s\t%s", m.cosine(), m.word(), m.language());
         }

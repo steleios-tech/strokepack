@@ -58,6 +58,12 @@ func TestCommandLine(t *testing.T) {
 		{[]string{"build", file, "--sha512"}, key, 2, "usage"},
 		{[]string{"info"}, key, 2, "usage"},
 		{[]string{"search", file, "a", "en", "1", "more"}, key, 2, "usage"},
+		{[]string{"typed", file, "chat"}, key, 0, "0\tchat\ten\n"},
+		{[]string{"typed", file, "a"}, "", 1, "INDEX_KEY_FILE"},
+		{[]string{"typed", file, "a", "en", "0"}, key, 1, "limit must be"},
+		{[]string{"typed", file, "a b"}, key, 1, "unsupported character"},
+		{[]string{"typed", file}, key, 2, "usage"},
+		{[]string{"typed", file, "a", "en", "1", "more"}, key, 2, "usage"},
 	} {
 		var stdout, stderr strings.Builder
 		code := run(c.args, c.key, &stdout, &stderr)
@@ -107,6 +113,10 @@ func TestBuild(t *testing.T) {
 		_, found, _ := do("search", file, "chat", "fr", "3")
 		if want := "1.0000\tchat\tfr\n1.0000\tchat\ten\n0.9808\tchar\ten\n"; found != want {
 			t.Errorf("found %q", found)
+		}
+		_, found, _ = do("typed", file, "chta", "fr", "3")
+		if want := "1\tchat\tfr\n1\tchat\ten\n2\tchar\ten\n"; found != want {
+			t.Errorf("typed found %q", found)
 		}
 	}
 

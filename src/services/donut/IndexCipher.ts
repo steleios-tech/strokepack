@@ -6,7 +6,7 @@ import {
 	timingSafeEqual,
 } from "node:crypto";
 import { ValidationError } from "../../domain/validation.ts";
-import { BYTE_STATES, TRITS_PER_BYTE } from "../flat/Trits.ts";
+import { BYTE_STATES, TRITS_PER_BYTE, UNPACK } from "../flat/Trits.ts";
 
 export const KEY_BYTES = 32;
 export const NONCE_BYTES = 12;
@@ -161,16 +161,16 @@ export class IndexCipher {
 		const out = new Uint8Array(count);
 		let n = 0;
 		while (n < count) {
-			for (const byte of aes.update(zeros)) {
+			const bytes = aes.update(zeros);
+			for (let i = 0; i < bytes.length && n < count; i++) {
+				const byte = bytes[i] as number;
 				if (byte >= BYTE_STATES) continue;
-				let b = byte;
+				const from = byte * TRITS_PER_BYTE;
 				// Writes past the end of a typed array are dropped.
-				for (let k = TRITS_PER_BYTE - 1; k >= 0; k--) {
-					out[n + k] = b % 3;
-					b = Math.floor(b / 3);
+				for (let k = 0; k < TRITS_PER_BYTE; k++) {
+					out[n + k] = UNPACK[from + k] as number;
 				}
 				n += TRITS_PER_BYTE;
-				if (n >= count) break;
 			}
 		}
 		return out;

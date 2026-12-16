@@ -4,6 +4,7 @@
 #   3. tests     bun test (with the strokepack binary, root and fleet/),
 #                cargo test, go test;
 #                readers: Python, PHP, Java SFI readers
+#   packages     every package is made, installed in an empty folder and used
 #   4. audit     cargo audit, govulncheck, bun audit, composer audit,
 #                pip-audit (also daily, see below)
 #   proofs       Lean build: no sorry, standard axioms only
@@ -200,11 +201,37 @@ jobs:
         working-directory: tools/sfi-v3/java
         run: sh ./mvnw -B -q verify
 
+  packages:
+    # What crates.io, PyPI and npm would get. Uploads nothing: publish.yml does.
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The oldest Node.js the npm package supports.
+          node-version: "22"
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: bun install --frozen-lockfile
+      - name: Make, install and use every package
+        run: bun run tools/packages/check.ts
+
   audit:
     # Runs on every push and pull request after the tests, and alone on the
     # daily schedule.
-    needs: [tests, readers]
-    if: always() && (github.event_name == 'schedule' || (needs.tests.result == 'success' && needs.readers.result == 'success'))
+    needs: [tests, readers, packages]
+    if: always() && (github.event_name == 'schedule' || (needs.tests.result == 'success' && needs.readers.result == 'success' && needs.packages.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -254,6 +281,7 @@ jobs:
           /tmp/audit/bin/pip-audit --strict --require-hashes --disable-pip -r tools/sfi/python/requirements.txt
           /tmp/audit/bin/pip-audit --strict --require-hashes --disable-pip -r tools/sfi-v3/python/requirements.txt
           /tmp/audit/bin/pip-audit --strict --require-hashes --disable-pip -r tools/sfi-v3/python/requirements-test.txt
+          /tmp/audit/bin/pip-audit --strict --require-hashes --disable-pip -r tools/sfi-v3/python/requirements-build.txt
       # The Java readers have no runtime dependencies (JUnit is test-only), so
       # there is nothing to audit there.
 

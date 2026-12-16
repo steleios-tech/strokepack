@@ -12,6 +12,8 @@ final readonly class Command
           php bin/sfi build <out.sfi> <words.txt> [language] [--sha512]
                                       one word per line, or word<TAB>language
           php bin/sfi search <in.sfi> <word> [language] [limit]
+          php bin/sfi typed <in.sfi> <word> [language] [limit]
+                                      finds mistyped words
           php bin/sfi info <in.sfi>            needs no key
 
         TEXT;
@@ -38,8 +40,8 @@ final readonly class Command
         try {
             if ($mode === 'build' && ($count === 3 || $count === 4)) {
                 $this->build($args[1], $args[2], $args[3] ?? 'en', $suite);
-            } elseif ($mode === 'search' && $count >= 3 && $count <= 5) {
-                $this->search($args[1], $args[2], $args[3] ?? 'en', $args[4] ?? '10');
+            } elseif (($mode === 'search' || $mode === 'typed') && $count >= 3 && $count <= 5) {
+                $this->search($mode === 'typed', $args[1], $args[2], $args[3] ?? 'en', $args[4] ?? '10');
             } elseif ($mode === 'info' && $count === 2) {
                 $this->info($args[1]);
             } else {
@@ -102,13 +104,19 @@ final readonly class Command
         }
     }
 
-    private function search(string $path, string $word, string $language, string $limit): void
+    private function search(bool $typed, string $path, string $word, string $language, string $limit): void
     {
         if (preg_match('/\A[0-9]{1,4}\z/', $limit) !== 1) {
             throw SfiException::invalidArgument('limit must be 1-1000');
         }
         $key = $this->key();
         $index = SealedIndexReader::open(self::read($path, SealedIndexReader::MAX_FILE_BYTES), $key);
+        if ($typed) {
+            foreach ($index->searchTyped($word, $language, (int) $limit) as $m) {
+                fwrite($this->out, "$m->mistakes\t$m->word\t$m->language\n");
+            }
+            return;
+        }
         foreach ($index->search($word, $language, (int) $limit) as $m) {
             fprintf($this->out, "%.4F\t%s\t%s\n", $m->cosine, $m->word, $m->language);
         }

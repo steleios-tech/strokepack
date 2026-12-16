@@ -104,15 +104,22 @@ final class PlaneTable {
     /** The plane of each character, or an empty array if no word may hold one of them. */
     String[] planes(int[] word, String language) {
         CharInfo[] found = new CharInfo[word.length];
-        String han = "zh";
-        String arabic = "ar";
-        String cyrillic = "ru";
         for (int i = 0; i < word.length; i++) {
             found[i] = info(word[i]);
             if (found[i] == null) {
                 return new String[0];
             }
-            switch (found[i].mark()) {
+        }
+        return planes(found, language);
+    }
+
+    /** The plane of each character of one word. */
+    static String[] planes(CharInfo[] found, String language) {
+        String han = "zh";
+        String arabic = "ar";
+        String cyrillic = "ru";
+        for (CharInfo info : found) {
+            switch (info.mark()) {
                 case "ja" -> han = "ja";
                 case "ur" -> arabic = "ur";
                 case "fa" -> arabic = arabic.equals("ur") ? "ur" : "fa";
@@ -120,8 +127,8 @@ final class PlaneTable {
                 default -> { }
             }
         }
-        String[] planes = new String[word.length];
-        for (int i = 0; i < word.length; i++) {
+        String[] planes = new String[found.length];
+        for (int i = 0; i < found.length; i++) {
             planes[i] = switch (found[i].plane()) {
                 case "*latin" -> language;
                 case "*han" -> han;

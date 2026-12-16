@@ -17,7 +17,10 @@ file_put_contents('words.sfi', SealedIndexWriter::seal($index, $key));
 
 $index = SealedIndexReader::open(file_get_contents('words.sfi'), $key);
 $hits = $index->search('chat', 'fr', 10);
+$typed = $index->searchTyped('chta', 'fr', 10); // finds mistyped words
 ```
+
+`search` compares strokes at the same position. `searchTyped` is for words that people type: it puts the fewest mistakes first, where a mistake is a missing, extra or wrong letter, or two neighbours swapped. Its first call on an index also builds a letter tree.
 
 From the command line, in this folder:
 
@@ -26,6 +29,7 @@ composer install --no-dev
 export INDEX_KEY_FILE=index.key
 php bin/sfi build words.sfi words.txt en
 php bin/sfi search words.sfi chat fr 10
+php bin/sfi typed words.sfi chta fr 10          # finds mistyped words
 php bin/sfi info words.sfi                      # needs no key
 ```
 

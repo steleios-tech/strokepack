@@ -42,6 +42,17 @@ final class TritReader
         return intval($this->digits($width), 3);
     }
 
+    /** A number as $width digits. */
+    public static function write(int $number, int $width): string
+    {
+        $digits = '';
+        for (; $width > 0; $width--) {
+            $digits = $number % 3 . $digits;
+            $number = intdiv($number, 3);
+        }
+        return $digits;
+    }
+
     public function finished(): bool
     {
         return $this->remaining === 0;

@@ -301,11 +301,14 @@ function fingerprint(): { sha256: string; files: number } {
 		"formal/Formal",
 		"docs/sfi/vectors.json",
 		"tools/sfi-v3",
+		"tools/packages",
+		"tools/strokepack/Cargo.toml",
 	];
 	const skip = new Set([
 		"node_modules",
 		"target",
 		"build",
+		"dist",
 		".lake",
 		"__pycache__",
 		"vendor",

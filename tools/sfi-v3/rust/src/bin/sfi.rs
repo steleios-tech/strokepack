@@ -15,6 +15,8 @@ const USAGE: &str = "usage (INDEX_KEY_FILE names the key file):
   sfi build <out.sfi> <words.txt> [language] [--sha512]
                                   one word per line, or word<TAB>language
   sfi search <in.sfi> <word> [language] [limit]
+  sfi typed <in.sfi> <word> [language] [limit]
+                                  finds mistyped words
   sfi info <in.sfi>               needs no key";
 
 fn main() -> ExitCode {
@@ -23,7 +25,8 @@ fn main() -> ExitCode {
     let done = match args.as_slice() {
         ["build", rest @ .., "--sha512"] => build(rest, Suite::Sha512),
         ["build", rest @ ..] => build(rest, Suite::Sha384),
-        ["search", rest @ ..] => search(rest),
+        ["search", rest @ ..] => search(rest, false),
+        ["typed", rest @ ..] => search(rest, true),
         ["info", path] => Some(info(path)),
         _ => None,
     };
@@ -109,22 +112,28 @@ fn replace(path: &Path, data: &[u8]) -> Outcome {
         })
 }
 
-fn search(args: &[&str]) -> Option<Outcome> {
+fn search(args: &[&str], typed: bool) -> Option<Outcome> {
     match *args {
-        [path, word] => Some(search_file(path, word, "en", "10")),
-        [path, word, language] => Some(search_file(path, word, language, "10")),
-        [path, word, language, limit] => Some(search_file(path, word, language, limit)),
+        [path, word] => Some(search_file(path, word, "en", "10", typed)),
+        [path, word, language] => Some(search_file(path, word, language, "10", typed)),
+        [path, word, language, limit] => Some(search_file(path, word, language, limit, typed)),
         _ => None,
     }
 }
 
-fn search_file(path: &str, word: &str, language: &str, limit: &str) -> Outcome {
+fn search_file(path: &str, word: &str, language: &str, limit: &str, typed: bool) -> Outcome {
     let limit = limit.parse().map_err(|_| "limit must be 1-1000")?;
     let key = read_key()?;
     let index = sfi::open_index(&read(path, sfi::MAX_FILE_BYTES)?, &key)?;
     let mut out = BufWriter::new(std::io::stdout().lock());
-    for m in index.search(word, language, limit)? {
-        writeln!(out, "{:.4}\t{}\t{}", m.cosine, m.word, m.language)?;
+    if typed {
+        for m in index.search_typed(word, language, limit)? {
+            writeln!(out, "{}\t{}\t{}", m.mistakes, m.word, m.language)?;
+        }
+    } else {
+        for m in index.search(word, language, limit)? {
+            writeln!(out, "{:.4}\t{}\t{}", m.cosine, m.word, m.language)?;
+        }
     }
     Ok(out.flush()?)
 }

@@ -3,11 +3,14 @@
 use crate::blocks::Blocks;
 use crate::error::{Corruption, Result, SfiError};
 use crate::order::{coordinates, curve_key};
-use crate::plane::{word_planes, Plane, PlaneTable, WordContext, MAX_WORD_LENGTH};
+use crate::plane::{word_planes, CharInfo, Plane, PlaneTable, WordContext, MAX_WORD_LENGTH};
 use crate::score::{pair, Score};
+use crate::typed::{wrong_letters, LetterTree};
+use crate::words::{Memo, Repeats};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry as Slot;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 pub const MAX_WORDS: u32 = 5_000_000;
 /// Distinct (plane, character) pairs in one index: positions are 16-bit.
@@ -34,6 +37,15 @@ pub struct Match {
     pub cosine: f64,
 }
 
+/// One result of [`WordIndex::search_typed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedMatch {
+    pub word: String,
+    pub language: &'static str,
+    /// Letters missing, extra or wrong, and neighbours swapped.
+    pub mistakes: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Letter {
     plane: Plane,
@@ -49,6 +61,8 @@ pub struct WordIndex {
     ends: Vec<u32>,
     languages: Vec<Plane>,
     blocks: Blocks,
+    /// Made by the first search that needs it.
+    tree: OnceLock<LetterTree>,
 }
 
 /// Collects words, checking each one.
@@ -56,6 +70,8 @@ pub(crate) struct Builder {
     table: &'static PlaneTable,
     index: WordIndex,
     known: HashMap<Letter, u16>,
+    infos: Memo<char, CharInfo>,
+    recent: Memo<Letter, u16>,
 }
 
 impl Builder {
@@ -68,8 +84,11 @@ impl Builder {
                 ends: Vec::with_capacity(capacity),
                 languages: Vec::with_capacity(capacity),
                 blocks: Blocks::default(),
+                tree: OnceLock::new(),
             },
             known: HashMap::new(),
+            infos: Memo::new(),
+            recent: Memo::new(),
         })
     }
 
@@ -83,7 +102,13 @@ impl Builder {
         }
         let infos = word
             .iter()
-            .map(|&c| self.table.info(c))
+            .map(|&c| {
+                self.infos.get(c, c).or_else(|| {
+                    let info = self.table.info(c)?;
+                    self.infos.put(c, c, info);
+                    Some(info)
+                })
+            })
             .collect::<Option<Vec<_>>>()
             .ok_or(Corruption::UnsupportedCharacter)?;
         let context = WordContext::new(language, &infos);
@@ -102,7 +127,10 @@ impl Builder {
     }
 
     fn position(&mut self, letter: Letter) -> Result<u16> {
-        Ok(match self.known.entry(letter) {
+        if let Some(position) = self.recent.get(letter.character, letter) {
+            return Ok(position);
+        }
+        let position = match self.known.entry(letter) {
             Slot::Occupied(known) => *known.get(),
             Slot::Vacant(free) => {
                 let next = u16::try_from(self.index.letters.len())
@@ -110,13 +138,15 @@ impl Builder {
                 self.index.letters.push(letter);
                 *free.insert(next)
             }
-        })
+        };
+        self.recent.put(letter.character, letter, position);
+        Ok(position)
     }
 
     pub fn finish(self) -> Result<WordIndex> {
         let mut index = self.index;
-        let mut seen = HashSet::with_capacity(index.len());
-        if !(0..index.len()).all(|i| seen.insert(index.positions_of(i))) {
+        let mut seen = Repeats::new(index.len());
+        if !(0..index.len()).all(|i| seen.insert(i, |j| index.positions_of(j))) {
             return Err(Corruption::RepeatedWord.into());
         }
         index.blocks = Blocks::new(index.len(), |i| index.positions_of(i));
@@ -149,7 +179,7 @@ impl WordIndex {
         L: AsRef<str>,
     {
         let mut builder = Builder::new(0)?;
-        let mut seen: HashSet<Box<[u16]>> = HashSet::new();
+        let mut seen = Repeats::new(0);
         for (word, language) in entries {
             word_planes(word.as_ref(), language.as_ref())?; // names what is wrong
             let word: Vec<char> = word.as_ref().chars().collect();
@@ -164,7 +194,7 @@ impl WordIndex {
                     other => other,
                 })?;
             let last = builder.index.len() - 1;
-            if !seen.insert(builder.index.positions_of(last).into()) {
+            if !seen.insert(last, |j| builder.index.positions_of(j)) {
                 builder.pop();
             } else if builder.index.len() > MAX_WORDS as usize {
                 return Err(SfiError::InvalidArgument(
@@ -214,6 +244,7 @@ impl WordIndex {
             ends: Vec::with_capacity(self.len()),
             languages: Vec::with_capacity(self.len()),
             blocks: Blocks::default(),
+            tree: OnceLock::new(),
         };
         for (_, i) in order {
             out.positions.extend_from_slice(self.positions_of(i));
@@ -328,6 +359,88 @@ impl WordIndex {
         Ok((matches, scored))
     }
 
+    /// The `limit` (1-1000) words a person most likely meant when typing
+    /// `word`, best first: fewest mistakes, then words with the query's first
+    /// letter, then fewest wrong letters, then as in [`Self::search`].
+    /// Language never changes the number of mistakes. The first call also
+    /// builds the letter tree.
+    pub fn search_typed(
+        &self,
+        word: &str,
+        language: &str,
+        limit: usize,
+    ) -> Result<Vec<TypedMatch>> {
+        if !(1..=MAX_RESULTS).contains(&limit) {
+            return Err(SfiError::InvalidArgument("limit must be 1-1000"));
+        }
+        let query: Vec<Letter> = word_planes(word, language)?
+            .into_iter()
+            .zip(word.chars())
+            .map(|(plane, character)| Letter { plane, character })
+            .collect();
+        let masks: Vec<u32> = self
+            .characters()
+            .map(|c| {
+                let bits = (0..).zip(&query).filter(|(_, q)| q.character == c);
+                bits.fold(0, |mask, (i, _)| mask | 1u32 << i)
+            })
+            .collect();
+        let letters = |i| self.positions_of(i);
+        let tree = self
+            .tree
+            .get_or_init(|| LetterTree::new(self.len(), letters));
+        // Words with no mistakes first, then up to one, and so on, until there
+        // are enough: every other word has more mistakes than all of these.
+        let wanted = limit.min(self.len());
+        let longest = MAX_WORD_LENGTH as u32; // no word is further away
+        let mut near = Vec::new();
+        for most in 0..=longest {
+            near = tree.within(&masks, query.len(), most, letters);
+            if near.len() >= wanted {
+                break;
+            }
+        }
+        let starts_alike = |i| {
+            let first = self.positions_of(i).first();
+            first
+                .and_then(|&p| masks.get(usize::from(p)))
+                .is_some_and(|m| m & 1 == 1)
+        };
+        // The cheap rules first, to leave few words for the others.
+        let mut found: Vec<_> = near
+            .into_iter()
+            .map(|(i, mistakes)| ((mistakes, !starts_alike(i)), i))
+            .collect();
+        if found.len() > limit {
+            let (_, &mut (worst, _), _) = found.select_nth_unstable(limit - 1);
+            found.retain(|&(rank, _)| rank <= worst);
+        }
+        let mut found: Vec<_> = found
+            .into_iter()
+            .map(|(rank, i)| (rank, wrong_letters(&masks, query.len(), letters(i)), i))
+            .collect();
+        let order = |a: &((u32, bool), u32, usize), b: &((u32, bool), u32, usize)| {
+            let rules = (a.0, a.1).cmp(&(b.0, b.1));
+            rules.then_with(|| self.compare_ties(a.2, b.2, &query))
+        };
+        if found.len() > limit {
+            found.select_nth_unstable_by(limit - 1, order);
+            found.truncate(limit);
+        }
+        found.sort_unstable_by(order);
+        Ok(found
+            .iter()
+            .filter_map(|&((mistakes, _), _, i)| {
+                let Entry { word, language } = self.entry(i)?;
+                Some(TypedMatch {
+                    word,
+                    language,
+                    mistakes,
+                })
+            })
+            .collect())
+    }
+
     fn score(&self, i: usize, rows: &[Vec<(u32, u32)>]) -> Score {
         let positions = self.positions_of(i);
         let mut score = Score {
@@ -346,16 +459,22 @@ impl WordIndex {
     /// Two different words never compare equal: the same text is only
     /// listed twice when its language differs.
     fn compare(&self, a: &Candidate, b: &Candidate, query: &[Letter]) -> Ordering {
+        a.score
+            .best_first(&b.score)
+            .then_with(|| self.compare_ties(a.word, b.word, query))
+    }
+
+    /// The query's own planes first, then by code point, then by language.
+    fn compare_ties(&self, a: usize, b: usize, query: &[Letter]) -> Ordering {
         let off_plane = |i| {
             let pairs = self.letters_of(i).zip(query);
             pairs.filter(|(l, q)| l.plane != q.plane).count()
         };
         let text = |i| self.letters_of(i).map(|l| l.character);
-        a.score
-            .best_first(&b.score)
-            .then_with(|| off_plane(a.word).cmp(&off_plane(b.word)))
-            .then_with(|| text(a.word).cmp(text(b.word)))
-            .then_with(|| self.languages.get(a.word).cmp(&self.languages.get(b.word)))
+        off_plane(a)
+            .cmp(&off_plane(b))
+            .then_with(|| text(a).cmp(text(b)))
+            .then_with(|| self.languages.get(a).cmp(&self.languages.get(b)))
     }
 
     fn positions_of(&self, i: usize) -> &[u16] {

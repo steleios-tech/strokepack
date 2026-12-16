@@ -6,7 +6,7 @@
 
   <groupId>strokepack</groupId>
   <artifactId>sfi</artifactId>
-  <version>0.1.1</version>
+  <version>0.1.2</version>
   <packaging>jar</packaging>
   <name>SFI v3 library</name>
   <description>Builds, opens and searches sealed word indexes (SFI v3). JDK only, no runtime dependencies.</description>

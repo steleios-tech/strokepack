@@ -81,6 +81,11 @@ class MainTest {
         check(2, "usage", key);
         check(2, "usage", key, "info");
         check(2, "usage", key, "search", file, "a", "en", "1", "more");
+        check(1, "INDEX_KEY_FILE", null, "typed", file, "a");
+        check(1, "limit", key, "typed", file, "a", "en", "0");
+        check(1, "unsupported character", key, "typed", file, "a b");
+        check(2, "usage", key, "typed", file);
+        check(2, "usage", key, "typed", file, "a", "en", "1", "more");
     }
 
     @Test
@@ -90,6 +95,7 @@ class MainTest {
         String found = "1.0000\tchat\tfr\n1.0000\tchat\ten\n0.9808\tchar\ten\n";
         check(0, "{\"suite\":\"aes-256-ctr-sha384\",\"words\":5,", key, "build", built, words);
         check(0, found, key, "search", built, "chat", "fr", "3");
+        check(0, "1\tchat\tfr\n1\tchat\ten\n2\tchar\ten\n", key, "typed", built, "chta", "fr", "3");
         check(0, "{\"suite\":\"aes-256-ctr-sha512\",\"words\":5,", key, "build", built, words, "--sha512");
         check(0, found, key, "search", built, "chat", "fr", "3");
         String longWords = save("long.txt", utf8("a".repeat(24) + "\n" + "a".repeat(25) + "\n"));
@@ -121,6 +127,8 @@ class MainTest {
         check(0, "1.0000\tchat", key, false, new byte[0], "search", file, "chat");
         check(0, "1.0000\t和\ten\n", key, false, utf8("和\r\n"), "search", file, "-", "en", "1");
         check(1, "UTF-8", key, false, new byte[] {'a', (byte) 0xFF}, "search", file, "-");
+        check(0, "0\t和\ten\n", key, false, utf8("和\n"), "typed", file, "-", "en", "1");
+        check(1, "standard input", key, false, new byte[0], "typed", file, "?");
         check(1, "1-24", key, false, new byte[99], "search", file, "-");
         check(1, "1-24", key, false, new byte[0], "search", file, "-");
     }

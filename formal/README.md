@@ -30,6 +30,7 @@ only Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
 | `Formal/Alignment.lean` | Why the word index lines the planes up: the same letters score 1 in every language, and only the same letters do; the integer ranking is exact. |
 | `Formal/SealedIndex.lean` | The stroke arithmetic of the encrypted word index file. AES, HKDF and HMAC are assumed, not proved. |
 | `Formal/DonutBlocks.lean` | Skipping a block of the word index never changes the results. |
+| `Formal/Mistakes.lean` | The search for mistyped words: the fast mistake counter gives the textbook count, and skipping words that start with too many mistakes never loses a result. |
 | `Formal/Audit.lean` | No theorems: the build fails if a listed word index theorem rests on more than Lean's standard axioms. |
 
 Statements and assumptions are listed in `docs/proofs.md`.

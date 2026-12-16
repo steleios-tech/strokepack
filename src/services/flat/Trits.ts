@@ -6,7 +6,7 @@ export const BYTE_STATES = 243;
 const POW3 = [81, 27, 9, 3, 1] as const;
 
 /** Byte (0-242) -> its 5 trits, most significant first. */
-const UNPACK: Uint8Array = (() => {
+export const UNPACK: Uint8Array = (() => {
 	const t = new Uint8Array(BYTE_STATES * TRITS_PER_BYTE);
 	for (let b = 0; b < BYTE_STATES; b++) {
 		let v = b;

@@ -81,6 +81,11 @@ final class SealedIndexReader
         $languageWidth = Trits::widthFor(count($languages));
         $width = Trits::widthFor(count($alphabet));
 
+        // Characters by their digits: a lookup is faster than a number.
+        $characters = [];
+        foreach ($alphabet as $number => $character) {
+            $characters[TritReader::write($number, $width)] = $character;
+        }
         $index = new WordIndex(PlaneTable::shared());
         for ($i = 0; $i < $words; $i++) {
             $number = $input->number($languageWidth);
@@ -89,10 +94,13 @@ final class SealedIndexReader
             if ($length > PlaneTable::MAX_WORD_LENGTH) {
                 throw SfiException::badContents('word is too long');
             }
+            $digits = $input->digits($length * $width);
             $word = [];
+            $at = 0;
             do {
-                $word[] = $alphabet[$input->number($width)]
+                $word[] = $characters[substr($digits, $at, $width)]
                     ?? throw SfiException::badContents('bad character number');
+                $at += $width;
             } while (count($word) < $length);
             $index->add($word, $language);
         }

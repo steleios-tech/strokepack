@@ -10,7 +10,7 @@ for hit in index.search("chat", "fr", 5):
 
 from .cipher import SHA384, SHA512, SUITES, Suite, parse_key_file
 from .errors import SfiError
-from .index import MAX_RESULTS, MAX_WORDS, Entry, Match, WordIndex
+from .index import MAX_RESULTS, MAX_WORDS, Entry, Match, TypedMatch, WordIndex
 from .planes import MAX_WORD_LENGTH, word_planes
 from .reader import MAX_FILE_BYTES, SealedInfo, info, open_index
 from .wordlist import MAX_WORD_LIST_BYTES, parse_word_list
@@ -30,6 +30,7 @@ __all__ = [
     "SealedInfo",
     "SfiError",
     "Suite",
+    "TypedMatch",
     "WordIndex",
     "info",
     "open_index",

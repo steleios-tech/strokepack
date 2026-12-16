@@ -1,0 +1,36 @@
+{
+	"name": "strokepack-sfi",
+	"version": "0.1.2",
+	"description": "Private word search that works offline and forgives spelling mistakes. Builds, opens and searches encrypted word indexes (SFI v3)",
+	"keywords": [
+		"search",
+		"offline",
+		"spelling",
+		"encrypted",
+		"index"
+	],
+	"license": "Apache-2.0",
+	"homepage": "https://github.com/steleios-tech/strokepack/blob/main/docs/word-index.md",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/steleios-tech/strokepack.git",
+		"directory": "tools/sfi-v3/typescript"
+	},
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	},
+	"bin": {
+		"sfi": "dist/sfi.js"
+	},
+	"files": [
+		"dist"
+	],
+	"sideEffects": false,
+	"engines": {
+		"node": ">=22"
+	}
+}

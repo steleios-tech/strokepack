@@ -210,8 +210,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "sfi"
-version = "0.1.1"
+name = "strokepack-sfi"
+version = "0.1.2"
 dependencies = [
  "aes",
  "ctr",

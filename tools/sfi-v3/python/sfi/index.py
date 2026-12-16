@@ -13,6 +13,7 @@ from .errors import SfiError
 from .order import in_curve_order
 from .planes import MAX_WORD_LENGTH, plane_table, resolve, word_planes
 from .score import PACK, STROKES, Characters, Score, best_first, by_score
+from .typed import LetterTree, Query
 
 MAX_WORDS = 5_000_000
 MAX_ALPHABET = 65_536
@@ -34,6 +35,13 @@ class Match:
     cosine: float  # 1 for the same letters in any language; for display only
 
 
+@dataclass(frozen=True)
+class TypedMatch:
+    word: str
+    language: str
+    mistakes: int  # letters missing, extra or wrong, and neighbours swapped
+
+
 class _TooManyCharactersError(SfiError):
     pass
 
@@ -48,6 +56,8 @@ class WordIndex:
         self._entries = entries
         self._characters = Characters(self._check())
         self._blocks = make_blocks(entries)
+        # By text, then language; made by the first search that needs it.
+        self._sorted: tuple[list[tuple[str, str]], LetterTree] | None = None
 
     @classmethod
     def build(cls, entries: Iterable[tuple[str, str]]) -> WordIndex:
@@ -122,8 +132,7 @@ class WordIndex:
 
     def _search_counted(self, word: str, language: str, limit: int) -> tuple[list[Match], int]:
         """`search`, and how many words it had to score."""
-        if type(limit) is not int or not 1 <= limit <= MAX_RESULTS:
-            raise SfiError(f"limit must be an integer in 1-{MAX_RESULTS}")
+        _check_limit(limit)
         planes = word_planes(word, language)
         rows = [self._characters.row(q) for q in word]
         best = _Best(limit)
@@ -139,8 +148,7 @@ class WordIndex:
 
         def tie_break(found: tuple[Score, tuple[str, str]]) -> tuple[int, str, str]:
             text, own = found[1]
-            pairs = zip(word_planes(text, own), planes, strict=False)
-            return sum(p != q for p, q in pairs), text, own
+            return _off_plane(text, own, planes), text, own
 
         out: list[Match] = []
         for _, ties in groupby(sorted(best.held, key=by_score), key=by_score):
@@ -151,6 +159,43 @@ class WordIndex:
                 cosine = (equal + near * math.sqrt(0.5)) / norm
                 out.append(Match(text, own, equal, near, cosine))
         return out[:limit], count
+
+    def search_typed(self, word: str, language: str, limit: int = 10) -> list[TypedMatch]:
+        """The `limit` (1-1000) words that `word` is most likely a typing of.
+
+        Best first: the fewest mistakes, then the same first letter, then the
+        fewest wrong letters, then as `search` orders words that score the same.
+        Letters are compared without their language.
+        """
+        _check_limit(limit)
+        planes = word_planes(word, language)
+        if self._sorted is None:
+            entries = sorted(self._entries)
+            self._sorted = entries, LetterTree([text for text, _ in entries])
+        entries, tree = self._sorted
+        query = Query(word)
+        found = query.nearest(tree, min(limit, len(entries)))
+        # The cheap rules first, to leave few words for the others.
+        ranked = sorted((mistakes, entries[i][0][0] != word[0], i) for mistakes, i in found)
+        worst = ranked[min(limit, len(ranked)) - 1][:2]
+        rest = []
+        for mistakes, other_start, i in ranked:
+            if (mistakes, other_start) > worst:
+                break
+            text, own = entries[i]
+            ties = query.wrong_letters(text), _off_plane(text, own, planes), text, own
+            rest.append((mistakes, other_start, *ties))
+        return [TypedMatch(r[-2], r[-1], r[0]) for r in sorted(rest)[:limit]]
+
+
+def _check_limit(limit: int) -> None:
+    if type(limit) is not int or not 1 <= limit <= MAX_RESULTS:
+        raise SfiError(f"limit must be an integer in 1-{MAX_RESULTS}")
+
+
+def _off_plane(text: str, language: str, planes: list[str]) -> int:
+    """How many lined-up characters are on another plane than the query's."""
+    return sum(p != q for p, q in zip(word_planes(text, language), planes, strict=False))
 
 
 class _Best:

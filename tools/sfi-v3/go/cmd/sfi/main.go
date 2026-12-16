@@ -19,6 +19,8 @@ const usage = `usage (INDEX_KEY_FILE names the key file):
   sfi build <out.sfi> <words.txt> [language] [--sha512]
                                   one word per line, or word<TAB>language
   sfi search <in.sfi> <word> [language] [limit]
+  sfi typed <in.sfi> <word> [language] [limit]
+                                  finds mistyped words
   sfi info <in.sfi>               needs no key
 `
 
@@ -37,8 +39,8 @@ func run(args []string, keyPath string, stdout, stderr io.Writer) int {
 	switch {
 	case (len(args) == 3 || len(args) == 4) && args[0] == "build":
 		err = build(out, stderr, keyPath, args[1], args[2], args[3:], suite)
-	case len(args) >= 3 && len(args) <= 5 && args[0] == "search":
-		err = search(out, keyPath, args[1], args[2], args[3:])
+	case len(args) >= 3 && len(args) <= 5 && (args[0] == "search" || args[0] == "typed"):
+		err = search(out, keyPath, args[0] == "typed", args[1], args[2], args[3:])
 	case len(args) == 2 && args[0] == "info":
 		err = info(out, args[1])
 	default:
@@ -124,7 +126,7 @@ func replace(path string, data []byte) (err error) {
 	return os.Rename(f.Name(), path)
 }
 
-func search(out io.Writer, keyPath, path, word string, rest []string) error {
+func search(out io.Writer, keyPath string, typed bool, path, word string, rest []string) error {
 	language, limit := "en", 10
 	if len(rest) > 0 {
 		language = rest[0]
@@ -147,6 +149,18 @@ func search(out io.Writer, keyPath, path, word string, rest []string) error {
 	index, err := sfi.Open(file, key)
 	if err != nil {
 		return err
+	}
+	if typed {
+		found, err := index.SearchTyped(word, language, limit)
+		if err != nil {
+			return err
+		}
+		for _, m := range found {
+			if _, err := fmt.Fprintf(out, "%d\t%s\t%s\n", m.Mistakes, m.Word, m.Language); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	found, err := index.Search(word, language, limit)
 	if err != nil {

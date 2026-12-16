@@ -6,6 +6,25 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 Nothing yet.
 
+## 0.1.2 (2026-12-16)
+
+A search for mistyped words, and faster opening of index files. Nothing from 0.1.1 is removed, and no file format changes. [Release notes](docs/releases/0.1.2.md), with measurements.
+
+### Added
+
+- Search for mistyped words in the word index: `typed` on the command line, and `searchTyped`, `SearchTyped` or `search_typed` in all six libraries ([docs/word-index.md](docs/word-index.md#how-typed-ranks-words)). It ranks by the fewest mistakes (letters missing, extra or wrong, and neighbours swapped). It works on existing files, and `search` gives the same results as before. `tests/typed-vectors.json`, made by a separate Python script, pins the results for every library.
+- `formal/Formal/Mistakes.lean`, which proves that the fast mistake counter gives the textbook count, and that the words the search skips are never results.
+- Packages: `strokepack-sfi`, the word index, for crates.io, PyPI and npm, and `strokepack`, the update tool, for crates.io. CI makes each package, installs it in an empty folder and checks that they open each other's files. `.github/workflows/publish.yml` uploads later versions without stored tokens.
+- A JavaScript build of the word index, for Node.js 22 or newer, with a small public API (`src/sfi/index.ts`).
+- The README has a command to try the word index, and says how it fits with updates.
+
+### Changed
+
+- Opening a word index file is faster in every library: 5.7 times in TypeScript and 1.4 to 1.8 times in the others, for 370,089 words. Every check on the file is still made.
+- The TypeScript word index uses the same table of characters as the other libraries, not the Unicode data of the runtime, so a new version of Bun or Node.js cannot change its results.
+- The Rust crate and the Python package in `tools/sfi-v3` are now named `strokepack-sfi`. Code still uses them as `sfi`; see [Upgrading](docs/releases/0.1.2.md#upgrading) if you use them from their folders.
+- The Rust and Python libraries accept newer compatible versions of their dependencies, so that programs using them can take security fixes. The lock files still pin the versions that are tested.
+
 ## 0.1.1 (2026-12-16)
 
 A better stroke model for word search: languages are fully aligned, one index holds every language, and searches are faster. Nothing from 0.1.0 is removed, and no existing file format changes. [Release notes](docs/releases/0.1.1.md), with measurements.

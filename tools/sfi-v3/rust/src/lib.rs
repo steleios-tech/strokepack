@@ -29,14 +29,16 @@ mod score;
 mod seal;
 mod suite;
 mod trits;
+mod typed;
 mod wordlist;
+mod words;
 
 pub use cipher::IndexCipher;
 pub use error::{Corruption, HeaderError, SfiError};
 pub use file::{
     info, open_index, SealedInfo, HEADER_BYTES, MAX_FILE_BYTES, MAX_TRITS, NONCE_BYTES,
 };
-pub use index::{Entry, Match, WordIndex, MAX_ALPHABET, MAX_RESULTS, MAX_WORDS};
+pub use index::{Entry, Match, TypedMatch, WordIndex, MAX_ALPHABET, MAX_RESULTS, MAX_WORDS};
 pub use key::{parse_key_file, MasterKey, MAX_KEY_FILE_BYTES};
 pub use plane::{word_planes, MAX_WORD_LENGTH};
 pub use seal::seal_index;

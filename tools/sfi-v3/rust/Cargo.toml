@@ -1,19 +1,33 @@
 [package]
-name = "sfi"
-version = "0.1.1"
+name = "strokepack-sfi"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.85"
-description = "Builds, opens and searches Sealed Flat Index (SFI v3) files"
+description = "Private word search that works offline and forgives spelling mistakes. Builds, opens and searches encrypted word indexes (SFI v3)"
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/steleios-tech/strokepack"
+readme = "README.md"
+keywords = ["search", "offline", "spelling", "encrypted", "index"]
+categories = ["text-processing", "command-line-utilities"]
+# The tests need the rest of the repository.
+include = ["/src", "/planes.txt", "/README.md", "/LICENSE"]
 
+[lib]
+name = "sfi"
+
+[[bin]]
+name = "sfi"
+path = "src/bin/sfi.rs"
+
+# Ranges, so that programs using this library can take security fixes.
+# Cargo.lock pins the versions we build and test with.
 [dependencies]
-aes = "=0.8.4"
-ctr = "=0.9.2"
-getrandom = "=0.4.4"
-hkdf = "=0.12.4"
-hmac = "=0.12.1"
-sha2 = "=0.10.9"
+aes = "0.8.4"
+ctr = "0.9.2"
+getrandom = "0.4.4"
+hkdf = "0.12.4"
+hmac = "0.12.1"
+sha2 = "0.10.9"
 
 [dev-dependencies]
 serde_json = "=1.0.157"

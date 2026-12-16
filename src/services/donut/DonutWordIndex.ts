@@ -1,14 +1,19 @@
 import { ValidationError } from "../../domain/validation.ts";
 import { BLOCK_SIZE, DonutBlocks } from "./DonutBlocks.ts";
-import { DonutCoordinates, PLANE_STRIDE } from "./DonutCoordinates.ts";
+import {
+	DonutCoordinates,
+	PLANE_STRIDE,
+	type WordCoordinates,
+} from "./DonutCoordinates.ts";
 import { compareTotals, cosineOf, pairTotal } from "./DonutKernel.ts";
 import { hilbertOrder } from "./DonutOrder.ts";
+import { LetterTree } from "./LetterTree.ts";
+import { queryMasks, wrongLetters } from "./Mistakes.ts";
 import { TopK } from "./TopK.ts";
+import { type WordParts, WordTable } from "./WordTable.ts";
 
-export const MAX_INDEX_WORDS = 5_000_000;
+export { MAX_ALPHABET, MAX_INDEX_WORDS } from "./WordTable.ts";
 export const MAX_RESULTS = 1_000;
-/** Distinct (plane, character) pairs in one index: positions are 16-bit. */
-export const MAX_ALPHABET = 65_536;
 
 export interface DonutEntry {
 	readonly word: string;
@@ -22,6 +27,19 @@ export interface DonutMatch extends DonutEntry {
 	 * comes from exact integer comparison.
 	 */
 	readonly cosine: number;
+}
+
+export interface TypedMatch extends DonutEntry {
+	/** Letters missing, extra or wrong, and neighbours swapped. */
+	readonly mistakes: number;
+}
+
+interface TypedCandidate {
+	readonly i: number;
+	readonly mistakes: number;
+	/** 1 when the word starts with another letter than the query. */
+	readonly otherStart: number;
+	readonly wrong: number;
 }
 
 interface Candidate {
@@ -52,85 +70,40 @@ function checkEntry(entry: unknown): DonutEntry {
  * two bytes per character.
  */
 export class DonutWordIndex {
-	private readonly blocks: DonutBlocks;
+	/** Made by the first search that needs them. */
+	private madeBlocks: DonutBlocks | undefined;
+	private madeTree: LetterTree | undefined;
 
 	private constructor(
-		private readonly coordinates: DonutCoordinates,
+		private readonly coordinates: WordCoordinates,
 		/** Distinct donut addresses, ascending. */
 		private readonly alphabet: Uint32Array,
 		private readonly chars: Uint16Array,
 		/** Word i is chars[offsets[i]] .. chars[offsets[i + 1]]. */
 		private readonly offsets: Uint32Array,
 		private readonly languages: readonly string[],
-	) {
-		this.blocks = DonutBlocks.build(chars, offsets, alphabet.length);
-	}
+	) {}
 
 	/**
 	 * Entries that land on the same addresses are the same word (a Hindi word
 	 * given as "en" and as "fr", say) and are kept once; the first one wins.
 	 */
 	static build(
-		coordinates: DonutCoordinates,
+		coordinates: WordCoordinates,
 		entries: Iterable<DonutEntry>,
 	): DonutWordIndex {
-		// Characters are numbered as they first appear, and sorted at the end.
-		// Two bytes each keep the words and the repeat check small.
-		const numbers = new Map<number, number>();
-		const languages: string[] = [];
-		const seen = new Set<string>();
-		const offsets = [0];
-		let found = new Uint16Array(1_024);
-		let total = 0;
+		const table = new WordTable();
 		for (const entry of entries) {
 			const { word, language } = checkEntry(entry);
-			const key = String.fromCharCode(
-				...coordinates.wordAddresses(word, language).map((address) => {
-					let n = numbers.get(address);
-					if (n === undefined) {
-						n = numbers.size;
-						if (n === MAX_ALPHABET) {
-							throw new ValidationError(
-								`an index holds at most ${MAX_ALPHABET} distinct characters`,
-							);
-						}
-						numbers.set(address, n);
-					}
-					return n;
-				}),
-			);
-			if (seen.has(key)) continue;
-			if (languages.length === MAX_INDEX_WORDS) {
-				throw new ValidationError(
-					`an index holds at most ${MAX_INDEX_WORDS} words`,
-				);
-			}
-			seen.add(key);
-			languages.push(language);
-			if (total + key.length > found.length) {
-				const larger = new Uint16Array(found.length * 2);
-				larger.set(found);
-				found = larger;
-			}
-			for (let k = 0; k < key.length; k++) found[total++] = key.charCodeAt(k);
-			offsets.push(total);
+			table.add(coordinates.wordAddresses(word, language), language);
 		}
-		if (languages.length === 0) {
-			throw new ValidationError("an index needs at least one word");
-		}
-		const alphabet = Uint32Array.from(numbers.keys()).sort();
-		const sorted = new Uint16Array(alphabet.length);
-		alphabet.forEach((address, i) => {
-			sorted[numbers.get(address) as number] = i;
-		});
-		const chars = found.slice(0, total).map((n) => sorted[n] as number);
-		return new DonutWordIndex(
-			coordinates,
-			alphabet,
-			chars,
-			Uint32Array.from(offsets),
-			languages,
-		);
+		return DonutWordIndex.of(coordinates, table);
+	}
+
+	/** The index of the words in `table`, whose addresses `coordinates` made. */
+	static of(coordinates: WordCoordinates, table: WordTable): DonutWordIndex {
+		const { alphabet, chars, offsets, languages } = table.finish();
+		return new DonutWordIndex(coordinates, alphabet, chars, offsets, languages);
 	}
 
 	/**
@@ -165,6 +138,34 @@ export class DonutWordIndex {
 
 	get size(): number {
 		return this.offsets.length - 1;
+	}
+
+	/** The words as numbers, for writing them to a file. Not to be changed. */
+	get parts(): WordParts {
+		return {
+			alphabet: this.alphabet,
+			chars: this.chars,
+			offsets: this.offsets,
+			languages: this.languages,
+		};
+	}
+
+	private get blocks(): DonutBlocks {
+		this.madeBlocks ??= DonutBlocks.build(
+			this.chars,
+			this.offsets,
+			this.alphabet.length,
+		);
+		return this.madeBlocks;
+	}
+
+	private get tree(): LetterTree {
+		this.madeTree ??= LetterTree.build(
+			this.chars,
+			this.offsets,
+			this.alphabet.length,
+		);
+		return this.madeTree;
 	}
 
 	/** Bytes held for the words, their alphabet and their blocks, without language labels. */
@@ -251,6 +252,65 @@ export class DonutWordIndex {
 			cosine: cosineOf(total, len, q.length),
 		}));
 		return { matches, scored };
+	}
+
+	/**
+	 * The `limit` words a person most likely meant when typing the query, best
+	 * first: fewest mistakes, then words with the query's first letter, then
+	 * fewest wrong letters, then as in `search`. Language never changes the
+	 * number of mistakes. The first call also builds the letter tree.
+	 */
+	searchTyped(query: DonutEntry, limit = 10): TypedMatch[] {
+		if (!Number.isInteger(limit) || limit < 1 || limit > MAX_RESULTS) {
+			throw new ValidationError(`limit must be an integer in 1-${MAX_RESULTS}`);
+		}
+		const { word, language } = checkEntry(query);
+		const q = this.coordinates.wordAddresses(word, language);
+		const masks = queryMasks(
+			q.map((address) => address % PLANE_STRIDE),
+			this.alphabet.map((address) => address % PLANE_STRIDE),
+		);
+		const wanted = Math.min(limit, this.size);
+		// Words with no mistakes first, then up to one, and so on, until there are
+		// enough: every other word has more mistakes than all of these.
+		let words: number[] = [];
+		let mistakes: number[] = [];
+		for (let most = 0; words.length < wanted; most++) {
+			words = [];
+			mistakes = [];
+			this.tree.within(masks, q.length, most, (i, n) => {
+				words.push(i);
+				mistakes.push(n);
+			});
+		}
+		const top = new TopK<TypedCandidate>(
+			limit,
+			(x, y) =>
+				x.mistakes - y.mistakes ||
+				x.otherStart - y.otherStart ||
+				x.wrong - y.wrong ||
+				this.charactersOffPlane(x.i, q) - this.charactersOffPlane(y.i, q) ||
+				this.compareWords(x.i, y.i),
+		);
+		words.forEach((i, at) => {
+			const start = this.offsets[i] as number;
+			const letters = this.chars.subarray(start, this.offsets[i + 1]);
+			const first = masks[letters[0] as number] as number;
+			const count = mistakes[at] as number;
+			const otherStart = 1 - (first & 1);
+			const worst = top.cutoff;
+			if (
+				worst !== undefined &&
+				(count - worst.mistakes || otherStart - worst.otherStart) > 0
+			) {
+				return;
+			}
+			const wrong = wrongLetters(masks, q.length, letters);
+			top.offer({ i, mistakes: count, otherStart, wrong });
+		});
+		return top
+			.sorted()
+			.map(({ i, mistakes }) => ({ ...this.entry(i), mistakes }));
 	}
 
 	/** Every query character against every alphabet character. */
