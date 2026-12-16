@@ -7,6 +7,8 @@
 		"write": "bun run src/cli/write.ts write",
 		"read": "bun run src/cli/write.ts read",
 		"flat": "bun run src/cli/flat.ts",
+		"index": "bun run src/cli/index.ts",
+		"bench": "bun run bench/donut-search.ts",
 		"detect": "bun run src/cli/detect.ts",
 		"path": "bun run src/cli/path.ts path",
 		"neighbors": "bun run src/cli/path.ts neighbors",

@@ -21,3 +21,7 @@ import Formal
 #print axioms Formal.Schemes.packScheme_needs_signed
 #print axioms Formal.Hashes.digestBytes_injective
 #print axioms Formal.Slots.commit_some
+#print axioms StrokepackV2.Alignment.aligned_one_iff
+#print axioms StrokepackV2.Alignment.compare_exact
+#print axioms StrokepackV2.SealedIndex.decrypt_encrypt
+#print axioms StrokepackV2.DonutBlocks.skip_exact

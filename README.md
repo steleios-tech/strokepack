@@ -15,7 +15,7 @@
   <a href="https://strokepack.io">Website</a> ·
   <a href="docs/getting-started.md">Getting started</a> ·
   <a href="docs/cli.md">CLI reference</a> ·
-  <a href="docs/releases/0.1.0.md">Release notes</a> ·
+  <a href="docs/releases/0.1.1.md">Release notes</a> ·
   <a href="docs/security.md">Security model</a> ·
   <a href="LICENSE">Apache-2.0</a>
 </p>
@@ -88,7 +88,8 @@ bun run tools/report/collect.ts && bun run tools/report/render.ts   # writes rep
 | `fleet/` | Device agent, fleet server core (a library: no network server yet) and a read-only dashboard page |
 | `src/services/`, `src/cli/`, `config/` | The stroke script, the 46 language planes and the sealed word index (TypeScript) |
 | `web/` | A browser viewer for the language sphere and the stroke script (`bun run web:serve`) |
-| `tools/sfi/` | Sealed-index readers in Go, Rust, Python, PHP and Java |
+| `tools/sfi-v3/` | Libraries that build and search the word index (all languages in one file), in Rust, Go, Python, PHP and Java |
+| `tools/sfi/` | Readers for the 0.1.0 index (one language per file) in the same languages |
 | `formal/` | Lean 4 models and proofs |
 | `tools/report/` | Runs every suite and renders the test and verification report |
 | `docs/` | Documentation |
@@ -99,6 +100,7 @@ bun run tools/report/collect.ts && bun run tools/report/render.ts   # writes rep
 - [Pack format](docs/pack-format.md), [manifests and Merkle proofs](docs/manifests.md), [trust roots and roles](docs/trust-roots.md), [device binding](docs/device-binding.md)
 - [Security model](docs/security.md) and [formal proofs](docs/proofs.md)
 - [TypeScript API](docs/typescript-api.md), [readers in six languages](docs/readers.md) and the [sealed index format](docs/sfi/README.md)
+- [Word index](docs/word-index.md): similarity search across languages, and its [file format](docs/index-format.md)
 - [The stroke script](docs/stroke-script.md), [language planes](docs/language-planes.md) and [Hilbert-ordered search](docs/hilbert-order.md)
 - [TypeScript library tools](docs/library-tools.md): the word list, every `bun run` script and the web demo
 
@@ -123,7 +125,7 @@ cargo test --locked --manifest-path tools/strokepack/Cargo.toml
 bun test && (cd fleet && bun test)                           # TypeScript, fleet module
 ```
 
-CI also runs the reader suites in every language, the Lean proofs and the dependency audits; see `.github/workflows/ci.yml` and [CONTRIBUTING.md](CONTRIBUTING.md). `tools/report/collect.ts` runs every gate and suite except the dependency audits, which need network access to the advisory databases.
+CI also runs the index library suites in every language, the Lean proofs and the dependency audits; see `.github/workflows/ci.yml` and [CONTRIBUTING.md](CONTRIBUTING.md). `tools/report/collect.ts` runs every gate and suite except the dependency audits, which need network access to the advisory databases.
 
 ## Security
 

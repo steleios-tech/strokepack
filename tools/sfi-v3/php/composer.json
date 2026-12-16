@@ -1,0 +1,35 @@
+{
+	"name": "strokepack/sfi",
+	"description": "Builds, opens and searches Sealed Flat Index (SFI v3) files: docs/index-format.md",
+	"type": "library",
+	"license": "Apache-2.0",
+	"require": {
+		"php": ">=8.3",
+		"ext-hash": "*",
+		"ext-mbstring": "*",
+		"ext-openssl": "*"
+	},
+	"require-dev": {
+		"phpstan/phpstan": "2.4.0",
+		"phpunit/phpunit": "12.5.48"
+	},
+	"autoload": {
+		"psr-4": {
+			"Strokepack\\Sfi\\": "src/"
+		}
+	},
+	"autoload-dev": {
+		"psr-4": {
+			"Strokepack\\Sfi\\Tests\\": "tests/"
+		}
+	},
+	"bin": ["bin/sfi"],
+	"config": {
+		"sort-packages": true,
+		"secure-http": true,
+		"allow-plugins": false
+	},
+	"scripts": {
+		"check": ["phpstan analyse", "phpunit", "@composer audit"]
+	}
+}

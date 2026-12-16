@@ -20,6 +20,17 @@ only Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
 | `Formal/FleetScenario.lean` | A mixed fleet at different stages, joining `Schemes.lean`, `Hashes.lean`, `Manifest.lean` and `Trust.lean`: a release offered in every scheme serves every device; a post-quantum device takes only packs of its own scheme; a device's minimum hash suite is respected; a device no variant covers takes nothing; a replayed manifest is refused. The scenario of `fleet_stages.rs` is run through the model. |
 | `Formal/Slots.lean`    | A/B install and device binding, mirroring `slots.rs` and `binding.rs`: the floor never goes down and every change raises the generation; nothing below the floor is installed and an install never touches the committed slot; only a started trial is committed and a trial gets at most the starts it was given; only an installed slot at or above the floor runs; the record's rules hold after every command. With a monotonic counter: it never goes down and equals the record's generation after every command, so a copy of any earlier record is refused through any later commands, a deleted record is refused, and power loss between the file write and the counter raise leaves a working device. With a device key, a record made by another device is refused (MAC taken as unforgeable). Core Lean only (no Mathlib). |
 | `Formal/Blocks.lean`   | Hilbert-ordered block skipping is exact: the block bound is sound, a skipped block's words would all be rejected by the linear scan, and removing them leaves the same k best. |
+| `Formal/Bundle.lean` | The 21-bit and radix-243 packing of the v0.3.0 research bundle, and the limits of its bytecode check. |
+| `Formal/Donut.lean` | Sphere, donut and flat angles: what each keeps and loses. |
+| `Formal/Atlas.lean` | The equal-area atlas: strip and polar disks, and the donut between them. |
+| `Formal/LeastCurved.lean` | Which donut to unroll, and cutting the sphere into bars. |
+| `Formal/PointMatch.lean` | One-to-one, area-keeping matching between sphere, donut and flat strip. |
+| `Formal/Limits.lean` | Limits of the packing, the 2D trace and 16.16 numbers, and the integer donut addresses. |
+| `Formal/DonutSearch.lean` | How stroke pairs score on any two planes, and the integer tests used for ranking. |
+| `Formal/Alignment.lean` | Why the word index lines the planes up: the same letters score 1 in every language, and only the same letters do; the integer ranking is exact. |
+| `Formal/SealedIndex.lean` | The stroke arithmetic of the encrypted word index file. AES, HKDF and HMAC are assumed, not proved. |
+| `Formal/DonutBlocks.lean` | Skipping a block of the word index never changes the results. |
+| `Formal/Audit.lean` | No theorems: the build fails if a listed word index theorem rests on more than Lean's standard axioms. |
 
 Statements and assumptions are listed in `docs/proofs.md`.
 

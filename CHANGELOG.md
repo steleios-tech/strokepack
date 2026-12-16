@@ -6,6 +6,19 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 Nothing yet.
 
+## 0.1.1 (2026-12-16)
+
+A better stroke model for word search: languages are fully aligned, one index holds every language, and searches are faster. Nothing from 0.1.0 is removed, and no existing file format changes. [Release notes](docs/releases/0.1.1.md), with measurements.
+
+### Added
+
+- The word index: similarity search over any mix of the 46 languages, emoji, math and special characters (`src/services/donut/`, `bun run index build|search|info`, [docs/word-index.md](docs/word-index.md)). The same word scores exactly 1 in every language, and results are ranked with whole numbers only.
+- Hilbert order and block skipping in the word index. Results are identical with and without them.
+- SFI format version 3 for word index files ([docs/index-format.md](docs/index-format.md)): AES-256-CTR with HKDF and HMAC over SHA-384 (default) or SHA-512. Version 2 files, `bun run flat` and `tools/sfi/` are unchanged; the two versions do not read each other's files.
+- Word index libraries in Rust, Go, Python, PHP and Java (`tools/sfi-v3/`). Each builds, encrypts, opens and searches index files on its own, without TypeScript, with Hilbert order and block skipping. They are tested with shared vectors (`tests/index-vectors.json`, `tests/search-vectors.json`, `tests/build-vectors.json`): with the nonce fixed, all of them write the same file, byte for byte. Each holds the same table of character planes, `planes.txt`, so none depends on its language's Unicode version.
+- Lean proofs for the word index, with 96 theorems checked for axioms at build time (`formal/Formal/Audit.lean`): language alignment, exact ranking, the stroke arithmetic of the file format, and that skipping blocks never changes the results.
+- CI and `tools/report/` run the new libraries' checks.
+
 ## 0.1.0 (2026-12-14)
 
 The first public release. [Release notes](docs/releases/0.1.0.md), with the verification results. It is built on the base described under [Initial version](#initial-version). The entries below list what was added and changed since that base, and are kept as one list so the history of formats and defaults stays visible.
