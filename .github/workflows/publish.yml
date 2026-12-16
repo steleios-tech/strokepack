@@ -7,6 +7,8 @@
 #
 # There are no stored tokens: each registry trusts this workflow file in this
 # repository (trusted publishing), and gives it a token that lasts minutes.
+# npm only stages the version; it goes live when the maintainer approves it
+# on npmjs.com with their security key.
 # Each upload job runs in its own GitHub environment, where the maintainer
 # must approve it.
 name: publish
@@ -151,17 +153,30 @@ jobs:
           path: packages
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # Its npm supports trusted publishing (11.5.1 or newer is needed).
           node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
-      - name: Upload
+      - name: npm 11.21.3, for staged publishing (11.15.0 or newer is needed)
+        run: |
+          npm install --prefix /tmp/npm --ignore-scripts --no-audit --no-fund npm@11.21.3
+          echo "/tmp/npm/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Stage it; the maintainer approves it on npm
+        # The trusted publisher on npm allows staging only, so a version goes
+        # live only after the maintainer approves it with their security key.
+        # npm stages a folder: the tested package file is unpacked as it is.
         env:
           VERSION: ${{ needs.make.outputs.version }}
         run: |
+          npm --version
           status=$(curl -sS -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/strokepack-sfi/$VERSION")
           case "$status" in
             200) echo "strokepack-sfi $VERSION is already on npm" ;;
-            404) npm publish "./packages/strokepack-sfi-$VERSION.tgz" --ignore-scripts --access public ;;
+            404)
+              mkdir /tmp/stage
+              tar -xzf "packages/strokepack-sfi-$VERSION.tgz" -C /tmp/stage
+              cd /tmp/stage/package
+              test "$(node -p 'require("./package.json").version')" = "$VERSION"
+              npm stage publish --access public --ignore-scripts
+              ;;
             *) echo "npm answered $status"; exit 1 ;;
           esac

@@ -37,7 +37,7 @@ Never move or replace a tag that has been pushed. If something is wrong, release
 
 `bun run tools/packages/check.ts <folder>` makes all of them, installs each in an empty folder, checks them against each other and leaves the finished files in `<folder>`. It uploads nothing.
 
-Publishing a GitHub release starts `.github/workflows/publish.yml`. It checks the tag's signature, makes and tests the packages, and uploads the versions that a registry does not have yet. No token is stored: each registry is told to trust that workflow (trusted publishing). Each upload waits for approval in its GitHub environment: `crates-io`, `pypi` or `npm`.
+Publishing a GitHub release starts `.github/workflows/publish.yml`. It checks the tag's signature, makes and tests the packages, and uploads the versions that a registry does not have yet. No token is stored: each registry is told to trust that workflow (trusted publishing). Each upload waits for approval in its GitHub environment: `crates-io`, `pypi` or `npm`. npm only stages the version: it goes live when you approve it under **Staged Packages** on npmjs.com, with your security key. The trusted publisher on npm allows staging only, so a stolen GitHub login cannot publish to npm.
 
 crates.io and npm accept trusted publishing only for a package that already exists, so the **first** version of each is uploaded by hand, from a clean checkout of the signed tag, before the GitHub release is published:
 
@@ -47,7 +47,7 @@ crates.io and npm accept trusted publishing only for a package that already exis
 npm publish ./packages/strokepack-sfi-X.Y.Z.tgz --access public
 ```
 
-Then add the trusted publisher in each package's settings: repository `steleios-tech/strokepack`, workflow `publish.yml`, and the environment above. PyPI accepts this before the first version, as a pending publisher. npm drops a new trusted publisher that is not used within 2 days, so add that one just before the next release.
+Then add the trusted publisher in each package's settings: repository `steleios-tech/strokepack`, workflow `publish.yml`, and the environment above. On npm, leave **Allow npm publish** and **Allow npm dist-tag** unticked. PyPI accepts this before the first version, as a pending publisher. npm drops a new trusted publisher that has not been used within 2 days; if that happens, delete it and add it again just before the release.
 
 - Turn on two-factor login for every registry account. Delete any token used for a first upload. Tokens never go into the repository, chat or email.
 - A published version is permanent. It can be yanked or deprecated, but its number cannot be used again.
