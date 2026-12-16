@@ -1,5 +1,12 @@
 import { isScalarValue } from "../../domain/unicode.ts";
 import { ValidationError } from "../../domain/validation.ts";
+import {
+	packedBytes,
+	packTrits,
+	TritReader,
+	TritWriter,
+	unpackTrits,
+} from "../flat/Trits.ts";
 import { STROKE_COUNT } from "../TernaryStrokeEncoder.ts";
 import { MAX_WORD_LENGTH } from "../WordEmbeddingService.ts";
 import type { DonutCoordinates } from "./DonutCoordinates.ts";
@@ -17,13 +24,6 @@ import {
 	SUITES,
 	type Suite,
 } from "./IndexCipher.ts";
-import {
-	packedBytes,
-	packTrits,
-	TritReader,
-	TritWriter,
-	unpackTrits,
-} from "./Trits.ts";
 
 // The format is specified in docs/index-format.md.
 const MAGIC = [0x53, 0x46, 0x49]; // "SFI"

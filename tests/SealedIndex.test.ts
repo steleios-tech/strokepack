@@ -15,7 +15,7 @@ import {
 	type Suite,
 } from "../src/services/donut/IndexCipher.ts";
 import { SealedIndex } from "../src/services/donut/SealedIndex.ts";
-import { packTrits, TritWriter } from "../src/services/donut/Trits.ts";
+import { packTrits, TritWriter } from "../src/services/flat/Trits.ts";
 import { LanguageSphereService } from "../src/services/LanguageSphereService.ts";
 import { coordinates } from "./helpers.ts";
 import vectors from "./index-vectors.json";
