@@ -33,6 +33,17 @@ strokepack packs a release into an archive written as base-3 "strokes" (`\` `|` 
 
 Open source under the Apache License 2.0. Built in Rust.
 
+## What's new in 0.1.1
+
+A better stroke model for [word search](docs/word-index.md). Nothing from 0.1.0 is removed, and its file formats are unchanged.
+
+- **Languages are aligned.** The same word scores exactly 1 in all 46 languages, and one index can mix them with emoji, math and special characters.
+- **Faster searches, smaller files.** On 370,089 English words, a typical search takes 1.9 ms, against 25 to 42 ms with the 0.1.0 default. The encrypted file is 38% smaller. Building and opening an index take longer.
+- **Use it from your language.** TypeScript, Rust, Go, Python, PHP and Java each build, encrypt, open and search index files on their own.
+- **Small updates.** A device can rebuild its index from a word list change: adding 100 words to 100,000 took a signed, encrypted update of 7,109 bytes, instead of 754,318 for the whole index.
+
+The search compares spelling, not meaning. The [release notes](docs/releases/0.1.1.md) have every measurement, the costs and the limits.
+
 ## Quick start
 
 ```bash
