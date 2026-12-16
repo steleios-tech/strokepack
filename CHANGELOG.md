@@ -6,7 +6,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 Nothing yet.
 
-## 0.1.1 (date to be set at release)
+## 0.1.1 (2026-12-16)
 
 A better stroke model for word search: languages are fully aligned, one index holds every language, and searches are faster. Nothing from 0.1.0 is removed, and no existing file format changes. [Release notes](docs/releases/0.1.1.md), with measurements.
 
