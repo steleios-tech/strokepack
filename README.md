@@ -144,7 +144,7 @@ Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 
 ## AI tools
 
-Claude is being used as an AI tool in this project, including support with Lean 4 testing and research on mathematical modelling.
+Claude is being used as an AI tool in this project, which includes support with Lean 4 testing and research on mathematical modelling.
 
 ## License
 
