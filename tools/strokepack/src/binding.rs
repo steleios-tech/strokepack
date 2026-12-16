@@ -1099,6 +1099,20 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Makes a script runnable. Another process writes the final copy: while this
+    /// one holds a script open for writing, a test on another thread can start a
+    /// program that inherits the open file, and Linux then refuses to run the
+    /// script ("Text file busy").
+    fn make_executable(p: &Path) {
+        #[cfg(unix)]
+        {
+            let copy = r#"cp "$1" "$1.new" && chmod 700 "$1.new" && mv "$1.new" "$1""#;
+            let done = Command::new("sh").args(["-c", copy, "sh"]).arg(p).status();
+            assert!(done.unwrap().success(), "{}", p.display());
+        }
+        let _ = p;
+    }
+
     /// Writes a helper script for this platform: `sh` is the POSIX shell
     /// body, `cmd` the Windows batch body.
     fn script(dir: &Path, name: &str, sh: &str, cmd: &str) -> PathBuf {
@@ -1113,11 +1127,7 @@ mod tests {
         } else {
             let p = dir.join(format!("{name}.sh"));
             fs::write(&p, format!("#!/bin/sh\n{sh}\n")).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
-            }
+            make_executable(&p);
             p
         }
     }

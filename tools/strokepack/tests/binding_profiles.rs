@@ -31,6 +31,9 @@
 //!    insists on SHA-512 and installed by the others; the publisher serves
 //!    that device SHA-512 packs.
 
+mod common;
+
+use common::make_executable;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -268,15 +271,6 @@ fn app(release: u64) -> Vec<u8> {
     .into_bytes()
 }
 
-fn executable(p: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(p, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let _ = p;
-}
-
 /// A counter helper keeping its values in files next to it (the stand-in for
 /// a TPM NV counter). Returns its absolute path.
 fn write_counter_helper(dir: &Path) -> PathBuf {
@@ -295,7 +289,7 @@ fn write_counter_helper(dir: &Path) -> PathBuf {
             "#!/bin/sh\nf=\"$(dirname \"$0\")/counter-$2.txt\"\n[ -f \"$f\" ] || echo 0 > \"$f\"\nv=$(cat \"$f\")\nif [ \"$1\" = advance ] && [ \"$3\" -gt \"$v\" ]; then echo \"$3\" > \"$f\"; v=$3; fi\necho \"$v\"\n",
         )
         .unwrap();
-        executable(&p);
+        make_executable(&p);
         p
     }
 }
@@ -335,7 +329,7 @@ fn write_key_helper(dir: &Path, key: u8) -> PathBuf {
             ),
         )
         .unwrap();
-        executable(&p);
+        make_executable(&p);
         p
     }
 }
