@@ -142,6 +142,10 @@ CI also runs the index library suites in every language, the Lean proofs and the
 
 Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 
+## AI tools
+
+Claude is being used as an AI tool in this project, including support with Lean 4 testing and research on mathematical modelling.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
